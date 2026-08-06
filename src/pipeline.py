@@ -75,7 +75,9 @@ def run_pipeline(
     logger.info("=" * 60)
 
     # ── Stage 1 — Segmentation ────────────────────────────────────────────────
-    logger.info("[Stage 1] Loading SegResNet model...")
+    from src.utils_device import get_device
+    device = get_device(config_path)
+    logger.info("[Stage 1] Loading SegResNet model onto %s...", device)
     from src.stage1_segmentation.load_pretrained import load_monai_bundle
     from src.stage1_segmentation.inference import run_inference
     from src.stage1_segmentation.uncertainty import mc_dropout_uncertainty
@@ -88,8 +90,8 @@ def run_pipeline(
     counts_dict = seg_meta.get("class_voxel_counts", {})
     logger.info("[Stage 1] Segmentation complete. Unique labels: %s", list(counts_dict.keys()))
 
-    # MC Dropout uncertainty — run on a small dummy image for speed
-    dummy_img = torch.randn(1, 4, 16, 16, 16)
+    # MC Dropout uncertainty — run on a small dummy image for speed on the active device
+    dummy_img = torch.randn(1, 4, 16, 16, 16, device=device)
     _, entropy_map = mc_dropout_uncertainty(model, dummy_img, config_path)
     uncertainty = float(np.mean(entropy_map))
     logger.info("[Stage 1] Uncertainty=%.4f", uncertainty)

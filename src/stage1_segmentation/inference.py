@@ -109,8 +109,8 @@ def run_inference(
     meta  : dict       — volume stats (total voxels, per-class voxel counts, spacing)
     """
     import nibabel as nib
-    cfg = _load_config(config_path)
-    device = torch.device(cfg["segmentation"].get("device", "cpu"))
+    from src.utils_device import get_device
+    device = get_device(config_path)
 
     # Load 4 modalities directly as float32 to conserve RAM (subsample by 2 if needed for low-memory systems)
     mod_tensors = []

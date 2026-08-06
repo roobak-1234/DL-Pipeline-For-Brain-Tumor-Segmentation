@@ -28,7 +28,7 @@ paths:
 # ── Stage 1 — Segmentation ───────────────────────────────────
 segmentation:
   model_name: "brats_mri_segmentation"   # MONAI bundle name
-  device: "cpu"                          # cpu | cuda
+  device: "auto"                         # auto (checks GPU first, defaults to cpu)
   mc_dropout_passes: 20                  # number of forward passes for uncertainty
   uncertainty_threshold: 0.15            # flag scans above this mean entropy
 

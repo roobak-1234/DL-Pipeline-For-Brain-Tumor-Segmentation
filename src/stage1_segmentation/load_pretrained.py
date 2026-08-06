@@ -12,6 +12,8 @@ from pathlib import Path
 import torch
 import yaml
 
+from src.utils_device import get_device
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,7 +36,7 @@ def load_monai_bundle(config_path: str = "config/config.yaml") -> torch.nn.Modul
     pretrained_dir = Path(cfg["paths"]["models"]["pretrained_dir"])
     pretrained_dir.mkdir(parents=True, exist_ok=True)
 
-    device = torch.device(seg_cfg.get("device", "cpu"))
+    device = get_device(config_path)
     bundle_name = seg_cfg.get("model_name", "brats_mri_segmentation")
 
     # Fast path: Direct SegResNet loading if weights exist on disk
@@ -87,7 +89,7 @@ def load_nnunet_checkpoint(
     model : torch.nn.Module in eval mode.
     """
     cfg = _load_config(config_path)
-    device = torch.device(cfg["segmentation"].get("device", "cpu"))
+    device = get_device(config_path)
 
     logger.info("Loading nnUNet checkpoint from '%s'", checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device)
