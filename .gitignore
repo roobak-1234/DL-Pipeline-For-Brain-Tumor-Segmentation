@@ -7,8 +7,6 @@ env/
 data/raw/
 data/processed/
 
-# Large downloaded pretrained bundle (auto-downloaded on first run via MONAI)
-models/pretrained/
 
 # Python cache
 __pycache__/
