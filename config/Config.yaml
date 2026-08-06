@@ -1,0 +1,91 @@
+# ============================================================
+# NeuroPriority — Central Configuration
+# ============================================================
+# All file paths, thresholds, and hyperparameters live here.
+# Source files must read values from this file; never hard-code.
+
+# ── Paths ────────────────────────────────────────────────────
+paths:
+  raw_data:
+    brats2024:      data/raw/brats2024
+    tcga_gbm:       data/raw/tcga_gbm
+    tcga_lgg:       data/raw/tcga_lgg
+    brats_survival: data/raw/brats_survival
+
+  processed:
+    radiomic_features: data/processed/Radiomic_Features.csv
+    clinical_labels:   data/processed/Clinical_Labels.csv
+    brats_grade_labels: data/processed/BraTS_Grade_Labels.csv
+
+  models:
+    pretrained_dir:   models/pretrained
+    checkpoints_dir:  models/checkpoints
+    grade_model:      models/checkpoints/Grade_XGB.pkl
+    risk_model:       models/checkpoints/Risk_RSF.pkl
+
+  reports_output:    reports/
+
+# ── Stage 1 — Segmentation ───────────────────────────────────
+segmentation:
+  model_name: "brats_mri_segmentation"   # MONAI bundle name
+  device: "cpu"                          # cpu | cuda
+  mc_dropout_passes: 20                  # number of forward passes for uncertainty
+  uncertainty_threshold: 0.15            # flag scans above this mean entropy
+
+# ── Stage 2 — Radiomics ──────────────────────────────────────
+radiomics:
+  params_file: config/pyradiomics_params.yaml
+  label_value: 1   # voxel label for tumor region in segmentation mask
+
+# ── Stage 3 — Grade Prediction ───────────────────────────────
+grade_prediction:
+  n_estimators: 300
+  max_depth: 6
+  learning_rate: 0.05
+  cv_folds: 5
+  random_state: 42
+  classes:           # 0=LGG, 1=GBM
+    - LGG
+    - GBM
+
+# ── Stage 4 — Risk / Survival Prediction ─────────────────────
+risk_prediction:
+  n_estimators: 300
+  min_samples_leaf: 10
+  cv_folds: 5
+  random_state: 42
+  time_horizon_days: 365   # 1-year survival probability
+
+# ── Stage 5 — Priority Scoring ───────────────────────────────
+priority_score:
+  thresholds:
+    urgent:   80   # score >= 80 → Urgent
+    moderate: 50   # score >= 50 → Moderate (else Routine)
+  critical_regions:          # atlas labels that add urgency
+    - "Motor Cortex"
+    - "Brainstem"
+    - "Thalamus"
+    - "Hippocampus"
+  weights:
+    grade:       30
+    risk:        30
+    location:    25
+    uncertainty: 15
+
+# ── Stage 6 — Explainability ─────────────────────────────────
+explainability:
+  gradcam_target_layer: "model.encoder.layer4"
+  shap_background_samples: 100
+
+# ── Stage 7 — Report ─────────────────────────────────────────
+report:
+  template: src/stage7_report/templates/report_template.md.j2
+  institution: "NeuroPriority Medical AI System"
+  disclaimer: >
+    This report is AI-generated and must be reviewed by a qualified
+    neurosurgeon before clinical decisions are made.
+
+# ── QA Matcher ───────────────────────────────────────────────
+qa_matcher:
+  tfidf_max_features: 500
+  top_k_answers: 3

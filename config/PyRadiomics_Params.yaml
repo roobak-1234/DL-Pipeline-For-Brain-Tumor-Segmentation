@@ -1,0 +1,25 @@
+# PyRadiomics extraction parameter file
+# Reference: https://pyradiomics.readthedocs.io/en/latest/customization.html
+
+imageType:
+  Original: {}
+  LoG:
+    sigma: [1.0, 2.0, 3.0]
+  Wavelet: {}
+
+featureClass:
+  shape: []
+  firstorder: []
+  glcm: []
+  glrlm: []
+  glszm: []
+  gldm: []
+
+setting:
+  binWidth: 25
+  resampledPixelSpacing: [1, 1, 1]
+  interpolator: sitkBSpline
+  normalize: true
+  normalizeScale: 100
+  removeOutliers: 3.0
+  label: 1
