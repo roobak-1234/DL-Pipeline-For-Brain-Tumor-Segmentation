@@ -1,7 +1,7 @@
 """
-Stage 3 — Risk Prediction (Inference)
-=======================================
-Loads the trained Random Survival Forest and predicts:
+Stage 3 — Risk Prediction (Inference - Optimized)
+=================================================
+Loads trained Random Survival Forest with in-memory caching and predicts:
   - Risk score (higher = worse prognosis)
   - Survival probability at config-defined time horizon (default 365 days)
 """
@@ -10,17 +10,42 @@ from __future__ import annotations
 import logging
 import pickle
 from pathlib import Path
-from typing import Tuple
+from typing import Tuple, Dict, Any
 
 import numpy as np
 import yaml
 
 logger = logging.getLogger(__name__)
 
+# Global in-memory cache for Risk model checkpoint
+_RISK_MODEL_CACHE: Dict[str, Any] = {}
+
 
 def _load_config(config_path: str = "config/config.yaml") -> dict:
+    if not Path(config_path).exists():
+        config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
+
+
+def _load_risk_checkpoint(config_path: str = "config/config.yaml", force_reload: bool = False) -> dict:
+    """Load risk checkpoint with in-memory caching."""
+    global _RISK_MODEL_CACHE
+    cfg = _load_config(config_path)
+    ckpt_path = Path(cfg["paths"]["models"]["risk_model"])
+
+    cache_key = str(ckpt_path)
+    if not force_reload and cache_key in _RISK_MODEL_CACHE:
+        return _RISK_MODEL_CACHE[cache_key]
+
+    if not ckpt_path.exists():
+        raise FileNotFoundError(f"Risk model checkpoint not found: {ckpt_path}. Run train_risk_model.py first.")
+
+    with open(ckpt_path, "rb") as f:
+        bundle = pickle.load(f)
+
+    _RISK_MODEL_CACHE[cache_key] = bundle
+    return bundle
 
 
 def predict_risk(
@@ -29,43 +54,21 @@ def predict_risk(
     config_path: str = "config/config.yaml",
 ) -> Tuple[float, float]:
     """
-    Predict risk score and 1-year survival probability for one patient.
-
-    Parameters
-    ----------
-    age    : float  - patient age in years
-    grade  : str    - 'GBM' or 'LGG' (or 'HGG'/'LGG')
-    config_path : str
-
-    Returns
-    -------
-    risk_score    : float - cumulative hazard-based risk (higher = worse)
-    survival_prob : float - P(survival > time_horizon_days)
+    Predict risk score and 1-year survival probability using cached model.
     """
     cfg = _load_config(config_path)
-    ckpt_path    = Path(cfg["paths"]["models"]["risk_model"])
+    bundle = _load_risk_checkpoint(config_path)
+
+    model = bundle["model"]
+    feature_cols = bundle["feature_cols"]
     time_horizon = cfg["risk_prediction"]["time_horizon_days"]
 
-    if not ckpt_path.exists():
-        raise FileNotFoundError(
-            f"Risk model not found: {ckpt_path}. Run train_risk_model.py first."
-        )
-
-    with open(ckpt_path, "rb") as f:
-        bundle = pickle.load(f)
-
-    model        = bundle["model"]
-    feature_cols = bundle["feature_cols"]   # ["age", "grade_gbm"]
-
-    # Encode grade: GBM/HGG -> 1, LGG -> 0
     grade_gbm = 1 if str(grade).upper() in ("GBM", "HGG") else 0
-
     feature_map = {"age": float(age), "grade_gbm": float(grade_gbm)}
     X = np.array([[feature_map.get(c, 0.0) for c in feature_cols]])
 
     risk_score = float(model.predict(X)[0])
 
-    # Survival function at specified time horizon
     surv_fn = model.predict_survival_function(X, return_array=False)[0]
     times = surv_fn.x
     probs = surv_fn.y
@@ -75,8 +78,5 @@ def predict_risk(
     else:
         survival_prob = float(probs[-1])
 
-    logger.info(
-        "Risk prediction: age=%.1f grade=%s -> risk_score=%.3f P(surv>%dd)=%.3f",
-        age, grade, risk_score, time_horizon, survival_prob,
-    )
+    logger.info("Risk prediction: age=%.1f grade=%s -> risk_score=%.3f P(surv>%dd)=%.3f", age, grade, risk_score, time_horizon, survival_prob)
     return risk_score, survival_prob

@@ -44,6 +44,9 @@ grade_prediction:
   learning_rate: 0.05
   cv_folds: 5
   random_state: 42
+  use_smote: false
+  top_n_features: 35
+  tune_threshold: true
   classes:           # 0=LGG, 1=GBM
     - LGG
     - GBM
@@ -53,6 +56,9 @@ risk_prediction:
   n_estimators: 300
   min_samples_leaf: 10
   cv_folds: 5
+  cv_folds_10: 10
+  repeat_cv_repeats: 5
+  top_n_features: 10
   random_state: 42
   time_horizon_days: 365   # 1-year survival probability
 

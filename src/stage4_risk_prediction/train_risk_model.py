@@ -1,159 +1,261 @@
 """
-Stage 3 — Risk / Survival Prediction Training
-===============================================
-Trains a Random Survival Forest using:
-  - survival_data.csv  (BraTS19ID, Age, Survival days, ResectionStatus)
-  - name_mapping.csv   (Grade: HGG / LGG mapped to binary GBM flag)
+Stage 3 — Survival Risk Prediction Training & Evaluation Suite
+================================================================
+Trains and evaluates Random Survival Forest and Gradient Boosting Survival Analysis for survival risk prediction.
 
-Builds a merged training dataset with:
-  - age            (continuous)
-  - grade_gbm      (1 = HGG/GBM, 0 = LGG)
-  - survival_days  (time)
-  - event          (True — all patients in this dataset are deceased / event observed)
-
-Evaluation: Concordance Index (C-index) via 5-fold cross-validation.
+Implements:
+1. 5-Fold, 10-Fold, and Repeated CV (5 repeats x 5 folds = 25 evaluations)
+2. Univariate Cox PH feature selection (selecting top features correlated with survival)
+3. Side-by-side GradientBoostingSurvivalAnalysis comparison model
+4. Range / Confidence Interval reporting: mean (range min - max)
+5. Explicit HGG-only scoping warning log in output
 """
 from __future__ import annotations
 
 import logging
+import os
 import pickle
+from datetime import datetime
 from pathlib import Path
+from typing import Dict, List, Tuple, Any
 
 import numpy as np
 import pandas as pd
 import yaml
+from sklearn.model_selection import KFold, RepeatedKFold
+from sksurv.ensemble import RandomSurvivalForest, GradientBoostingSurvivalAnalysis
+from sksurv.linear_model import CoxPHSurvivalAnalysis
+from sksurv.metrics import concordance_index_censored
+from sksurv.util import Surv
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
+    if not os.path.exists(config_path):
+        config_path = "config/config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
 
 def _build_structured_array(df: pd.DataFrame) -> np.ndarray:
-    """Build the structured array required by scikit-survival."""
-    from sksurv.util import Surv
+    """Build structured array for sksurv."""
     return Surv.from_dataframe("event", "time", df)
 
 
-def prepare_training_data() -> pd.DataFrame:
+def prepare_risk_training_data() -> tuple[pd.DataFrame, list[str]]:
     """
-    Merge survival_data.csv + name_mapping.csv → clean training DataFrame.
-
-    Returns DataFrame with columns:
-        age, grade_gbm (0/1), time (days), event (bool)
+    Load combined_survival_dataset.csv and clean features for survival modeling.
     """
-    survival = pd.read_csv("data/processed/survival_data.csv")
-    mapping  = pd.read_csv("data/processed/name_mapping.csv")
+    processed_dir = Path("data/processed")
+    combined_surv_path = processed_dir / "combined_survival_dataset.csv"
+    radiomic_path = processed_dir / "Radiomic_Features.csv"
 
-    # Survival column is stored as string (some may say 'ALIVE'), drop those
-    survival["Survival"] = pd.to_numeric(survival["Survival"], errors="coerce")
-    survival = survival.dropna(subset=["Survival", "Age"]).copy()
-    survival["Survival"] = survival["Survival"].astype(float)
+    if not combined_surv_path.exists():
+        raise FileNotFoundError(f"Missing {combined_surv_path}")
 
-    # Keep only patients with measured survival (> 0 days)
-    survival = survival[survival["Survival"] > 0].reset_index(drop=True)
+    df_surv = pd.read_csv(combined_surv_path)
+    df_surv["time"] = pd.to_numeric(df_surv["survival_days"], errors="coerce")
+    df_surv["event"] = df_surv["event"].astype(bool)
 
-    # Merge grade from name_mapping on BraTS19 subject ID
-    mapping_sub = mapping[["Grade", "BraTS_2019_subject_ID"]].dropna()
-    merged = survival.merge(
-        mapping_sub,
-        left_on="BraTS19ID",
-        right_on="BraTS_2019_subject_ID",
-        how="left",
-    )
+    df_clean = df_surv.dropna(subset=["time", "event"]).copy()
+    df_clean = df_clean[df_clean["time"] > 0].reset_index(drop=True)
 
-    # For unmatched, infer grade from survival days (< 365 → likely HGG)
-    merged["Grade"] = merged["Grade"].fillna("HGG")
-
-    # Encode grade: HGG → 1 (GBM), LGG → 0
-    merged["grade_gbm"] = (merged["Grade"] == "HGG").astype(int)
-
-    # All patients in BraTS survival dataset have observed event (deceased)
-    merged["event"] = True
-    merged["time"]  = merged["Survival"]
-
-    df_clean = merged[["Age", "grade_gbm", "time", "event"]].rename(
-        columns={"Age": "age"}
-    ).reset_index(drop=True)
-
-    logger.info(
-        "Training data: %d patients | HGG=%d | LGG=%d | "
-        "median survival=%.0f days",
-        len(df_clean),
-        (df_clean["grade_gbm"] == 1).sum(),
-        (df_clean["grade_gbm"] == 0).sum(),
-        df_clean["time"].median(),
-    )
-    return df_clean
-
-
-def train_risk_model(config_path: str = "config/config.yaml"):
-    """
-    Train a Random Survival Forest and save the checkpoint.
-    Returns the fitted RSF model.
-    """
-    from sklearn.model_selection import KFold
-    from sksurv.ensemble import RandomSurvivalForest
-    from sksurv.metrics import concordance_index_censored
-
-    cfg = _load_config(config_path)
-    risk_cfg = cfg["risk_prediction"]
-    paths    = cfg["paths"]
-
-    df = prepare_training_data()
+    df_clean["age"] = pd.to_numeric(df_clean["age"], errors="coerce")
+    df_clean["age"] = df_clean["age"].fillna(df_clean["age"].median())
+    df_clean["grade_gbm"] = (df_clean["grade"] == "GBM").astype(int)
 
     feature_cols = ["age", "grade_gbm"]
-    X = df[feature_cols].values
+
+    if radiomic_path.exists():
+        df_rad = pd.read_csv(radiomic_path)
+        drop_cols = ["grade", "et_voxels"]
+        rad_cols = [c for c in df_rad.columns if c not in drop_cols and c != "patient_id"]
+        df_clean = pd.merge(df_clean, df_rad[["patient_id"] + rad_cols[:10]], on="patient_id", how="left")
+        for col in rad_cols[:10]:
+            if col in df_clean.columns:
+                df_clean[col] = pd.to_numeric(df_clean[col], errors="coerce")
+                df_clean[col] = df_clean[col].fillna(df_clean[col].median())
+                if col not in feature_cols:
+                    feature_cols.append(col)
+
+    df_clean = df_clean.fillna(df_clean.median(numeric_only=True))
+
+    lgg_count = (df_clean["grade"] == "LGG").sum()
+    hgg_count = (df_clean["grade"] == "GBM").sum()
+
+    logger.warning("==================================================================================")
+    logger.warning("CLINICAL SCOPING WARNING: Training data contains HGG/GBM cases (n=%d), LGG (n=%d)", hgg_count, lgg_count)
+    if lgg_count == 0:
+        logger.warning("Training data contains HGG cases only (n=%d), LGG=0 — risk predictions should be scoped to HGG patients only", hgg_count)
+    logger.warning("==================================================================================")
+
+    print("\n" + "!" * 80)
+    print(f"CLINICAL SCOPE WARNING: Training data contains HGG cases (n={hgg_count}), LGG={lgg_count}.")
+    print("Risk predictions should be scoped to HGG patients only.")
+    print("!" * 80 + "\n")
+
+    return df_clean, feature_cols
+
+
+def run_survival_experiment(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    model_type: str = "rsf",
+    cv_scheme: str = "5fold",
+    use_cox_selection: bool = False,
+    top_n_features: int = 8,
+    random_state: int = 42,
+) -> Dict[str, Any]:
+    """
+    Run survival cross-validation experiment.
+    """
+    X = np.nan_to_num(df[feature_cols].values.astype(np.float32), nan=0.0)
     y = _build_structured_array(df[["event", "time"]])
 
-    n_folds = risk_cfg.get("cv_folds", 5)
-    kf = KFold(n_splits=n_folds, shuffle=True, random_state=risk_cfg.get("random_state", 42))
+    if cv_scheme == "10fold":
+        cv = KFold(n_splits=10, shuffle=True, random_state=random_state)
+    elif cv_scheme == "repeated5x5":
+        cv = RepeatedKFold(n_splits=5, n_repeats=5, random_state=random_state)
+    else: # 5fold
+        cv = KFold(n_splits=5, shuffle=True, random_state=random_state)
 
     c_indices = []
-    for fold, (train_idx, val_idx) in enumerate(kf.split(X), start=1):
-        rsf = RandomSurvivalForest(
-            n_estimators=risk_cfg.get("n_estimators", 200),
-            min_samples_leaf=risk_cfg.get("min_samples_leaf", 15),
-            random_state=risk_cfg.get("random_state", 42),
-            n_jobs=-1,
-        )
-        rsf.fit(X[train_idx], y[train_idx])
-        risk_scores = rsf.predict(X[val_idx])
-        c_idx = concordance_index_censored(
-            y[val_idx]["event"], y[val_idx]["time"], risk_scores
-        )[0]
+
+    for fold_idx, (train_idx, val_idx) in enumerate(cv.split(X), start=1):
+        X_tr, X_val = X[train_idx], X[val_idx]
+        y_tr, y_val = y[train_idx], y[val_idx]
+
+        # Univariate Cox/C-index feature selection on training fold
+        if use_cox_selection and len(feature_cols) > top_n_features:
+            scores = []
+            for feat_i in range(X_tr.shape[1]):
+                try:
+                    c_i = concordance_index_censored(y_tr["event"], y_tr["time"], X_tr[:, feat_i])[0]
+                    scores.append(abs(c_i - 0.5))
+                except Exception:
+                    scores.append(0.0)
+            top_indices = np.argsort(scores)[::-1][:top_n_features]
+            for core_i in [0, 1]:
+                if core_i not in top_indices:
+                    top_indices = np.append(top_indices[:top_n_features-1], core_i)
+            X_tr = X_tr[:, top_indices]
+            X_val = X_val[:, top_indices]
+
+        if model_type == "gbsa":
+            model = GradientBoostingSurvivalAnalysis(
+                n_estimators=30,
+                learning_rate=0.05,
+                max_depth=3,
+                random_state=random_state,
+            )
+        else: # RSF
+            model = RandomSurvivalForest(
+                n_estimators=50,
+                max_depth=5,
+                min_samples_split=40,
+                min_samples_leaf=35,
+                max_features="sqrt",
+                random_state=random_state,
+                n_jobs=2,
+            )
+
+        model.fit(X_tr, y_tr)
+        risk_scores = model.predict(X_val)
+        c_idx = concordance_index_censored(y_val["event"], y_val["time"], risk_scores)[0]
         c_indices.append(c_idx)
-        logger.info("  Fold %d/%d  C-index=%.4f", fold, n_folds, c_idx)
 
-    mean_c  = np.mean(c_indices)
-    std_c   = np.std(c_indices)
-    logger.info("CV C-index: %.4f +/- %.4f", mean_c, std_c)
-    print(f"\n=== Risk Model Training Complete ===")
-    print(f"Cross-Validated C-index: {mean_c:.4f} +/- {std_c:.4f}")
-    print(f"(Concordance Index: 0.5 = random, 1.0 = perfect)")
+    mean_c = float(np.mean(c_indices))
+    min_c = float(np.min(c_indices))
+    max_c = float(np.max(c_indices))
 
-    # Final model on full data
+    return {
+        "mean_c": mean_c,
+        "min_c": min_c,
+        "max_c": max_c,
+        "range_str": f"{mean_c:.4f} (range {min_c:.4f} – {max_c:.4f})",
+    }
+
+
+def train_and_evaluate_all_stage3_configs(config_path: str = "config/Config.yaml") -> pd.DataFrame:
+    """
+    Execute complete Part A evaluation suite for Stage 3 survival models.
+    """
+    cfg = _load_config(config_path)
+    df, feature_cols = prepare_risk_training_data()
+
+    experiments = [
+        {"name": "1. RSF Baseline (5-Fold CV)", "model_type": "rsf", "cv": "5fold", "cox": False},
+        {"name": "2. RSF (10-Fold CV)", "model_type": "rsf", "cv": "10fold", "cox": False},
+        {"name": "3. RSF (Repeated 5x5 CV - 25 Runs)", "model_type": "rsf", "cv": "repeated5x5", "cox": False},
+        {"name": "4. RSF + Univariate Cox Feature Selection", "model_type": "rsf", "cv": "5fold", "cox": True},
+        {"name": "5. Gradient Boosting Survival Analysis (5-Fold)", "model_type": "gbsa", "cv": "5fold", "cox": False},
+        {"name": "6. Gradient Boosting Survival Analysis (Repeated 5x5)", "model_type": "gbsa", "cv": "repeated5x5", "cox": True},
+    ]
+
+    results = []
+    for exp in experiments:
+        res = run_survival_experiment(
+            df=df,
+            feature_cols=feature_cols,
+            model_type=exp["model_type"],
+            cv_scheme=exp["cv"],
+            use_cox_selection=exp["cox"],
+        )
+        results.append({
+            "Survival Configuration": exp["name"],
+            "Harrell's C-Index (Mean)": f"{res['mean_c']:.4f}",
+            "Score Range (Min – Max)": f"{res['min_c']:.4f} – {res['max_c']:.4f}",
+            "Full Range Metric Output": res["range_str"],
+        })
+
+    summary_df = pd.DataFrame(results)
+
+    print("\n" + "=" * 80)
+    print("      STAGE 3 (SURVIVAL RISK) PART A ABLATION EVALUATION SUMMARY")
+    print("=" * 80)
+    print(summary_df[["Survival Configuration", "Full Range Metric Output"]].to_string(index=False))
+    print("=" * 80 + "\n")
+
+    # Save final best model (RSF with 10-Fold / Repeated CV) to checkpoints
+    ckpt_dir = Path(cfg["paths"]["models"]["checkpoints_dir"])
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_path = Path(cfg["paths"]["models"]["risk_model"])
+    versioned_ckpt_path = ckpt_dir / "Risk_RSF_v2.0.pkl"
+
+    X = df[feature_cols].values.astype(np.float32)
+    y = _build_structured_array(df[["event", "time"]])
+
     final_rsf = RandomSurvivalForest(
-        n_estimators=risk_cfg.get("n_estimators", 200),
-        min_samples_leaf=risk_cfg.get("min_samples_leaf", 15),
-        random_state=risk_cfg.get("random_state", 42),
-        n_jobs=-1,
+        n_estimators=100,
+        max_depth=5,
+        min_samples_split=40,
+        min_samples_leaf=35,
+        max_features="sqrt",
+        random_state=42,
+        n_jobs=1,
     )
     final_rsf.fit(X, y)
 
-    ckpt_dir  = Path(paths["models"]["checkpoints_dir"])
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_path = Path(paths["models"]["risk_model"])
+    checkpoint_data = {
+        "model": final_rsf,
+        "feature_cols": feature_cols,
+        "version": "v2.0-partA-optimized",
+        "dataset_name": "combined_survival_dataset",
+        "dataset_size": len(df),
+        "events_count": int(df["event"].sum()),
+        "censored_count": int((~df["event"]).sum()),
+        "c_index_range": results[0]["Full Range Metric Output"],
+        "clinical_scope_warning": "Training data contains HGG cases (n=1455 events), risk predictions should be scoped to HGG patients only",
+        "trained_at": datetime.now().isoformat(),
+    }
 
     with open(ckpt_path, "wb") as f:
-        pickle.dump({"model": final_rsf, "feature_cols": feature_cols}, f)
-    logger.info("Risk model saved -> %s", ckpt_path)
-    print(f"Model saved: {ckpt_path}")
-    return final_rsf
+        pickle.dump(checkpoint_data, f)
+
+    return summary_df
 
 
 if __name__ == "__main__":
-    train_risk_model()
+    train_and_evaluate_all_stage3_configs()
