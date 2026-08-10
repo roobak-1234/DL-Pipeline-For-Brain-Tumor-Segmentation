@@ -31,7 +31,7 @@ QA_PAIRS: List[Tuple[str, str]] = [
     ),
     (
         "what does priority score mean urgent moderate routine",
-        "The NeuroPriority score (0–100) integrates grade, survival risk, tumor "
+        "The NeuroScan score (0–100) integrates grade, survival risk, tumor "
         "location, and segmentation uncertainty. Urgent (≥80): immediate surgical "
         "review advised. Moderate (50–79): timely evaluation needed. "
         "Routine (<50): standard follow-up protocol.",

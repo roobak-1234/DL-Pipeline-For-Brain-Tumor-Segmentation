@@ -19,7 +19,7 @@ Output:
   data/processed/radiomic_features.csv  — one row per patient
   data/processed/brats_grade_labels.csv — patient_id + grade (GBM/LGG)
 
-Run from neuropriority/ with .venv active:
+Run from NeuroScan/ with .venv active:
   python src/stage2_feature_extraction/extract_brats_radiomics.py
 """
 from __future__ import annotations

@@ -1,1 +1,1 @@
-"""NeuroPriority — top-level package."""
+"""NeuroScan — top-level package."""

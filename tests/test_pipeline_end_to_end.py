@@ -56,9 +56,10 @@ def mock_pipeline_dependencies():
               return_value=("Thalamus", ["Thalamus"])),
         patch("nibabel.load") as mock_nib,
         patch("nibabel.save"),
-        patch("tempfile.NamedTemporaryFile"),
     ):
         mock_nib.return_value.affine = np.eye(4)
+        mock_nib.return_value.header = None
+        mock_nib.return_value.dataobj = dummy_mask.astype(float)
         mock_nib.return_value.get_fdata.return_value = dummy_mask.astype(float)
         yield
 

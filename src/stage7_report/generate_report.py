@@ -1,7 +1,7 @@
 """
-Stage 7 — Report Generation
-=============================
-Renders a Jinja2 Markdown report from pipeline outputs.
+Stage 6 — Report Generation (3-Stage NeuroScan Pipeline)
+=========================================================
+Renders a structured Markdown report from Stage 1, 2, and 3 outputs.
 No external API calls. Fully template + rule-based.
 """
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 
 def _load_config(config_path: str = "config/config.yaml") -> dict:
+    if not Path(config_path).exists():
+        config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -27,15 +30,15 @@ def generate_report(
     gbm_probability: float,
     risk_score: float,
     survival_prob: float,
-    priority_result,          # PriorityResult dataclass from stage5
-    shap_grade: dict,
-    shap_risk: dict,
-    uncertainty: float,
+    uncertainty: float = 0.0,
+    priority_result: Optional[object] = None,
+    shap_grade: Optional[dict] = None,
+    shap_risk: Optional[dict] = None,
     config_path: str = "config/config.yaml",
     output_dir: str = "reports",
 ) -> Path:
     """
-    Render and save the Markdown clinical report.
+    Render and save the 3-stage Markdown clinical report.
 
     Parameters
     ----------
@@ -44,11 +47,8 @@ def generate_report(
     gbm_probability : float  P(GBM)
     risk_score      : float  cumulative hazard risk
     survival_prob   : float  P(survival > 1 year)
-    priority_result : PriorityResult
-    shap_grade      : dict {feature: shap_value}
-    shap_risk       : dict {feature: shap_value}
-    uncertainty     : float mean predictive entropy
-    output_dir      : str  where to save the rendered report
+    uncertainty     : float  mean predictive entropy (default 0.0)
+    output_dir      : str    where to save the rendered report
 
     Returns
     -------
@@ -64,21 +64,18 @@ def generate_report(
     template = env.get_template(template_path.name)
 
     context = {
-        "institution": cfg["report"]["institution"],
-        "disclaimer": cfg["report"]["disclaimer"],
+        "institution": cfg["report"].get("institution", "NeuroScan Clinical AI System"),
+        "disclaimer": cfg["report"].get(
+            "disclaimer",
+            "This report is AI-generated for academic decision support and must be reviewed by a qualified neurosurgeon.",
+        ),
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "patient_id": patient_id,
         "grade": grade,
         "gbm_probability": gbm_probability,
         "risk_score": risk_score,
         "survival_prob_1yr": survival_prob,
-        "priority_score": priority_result.score if priority_result else None,
-        "priority_tier": priority_result.tier if priority_result else None,
-        "priority_reasons": priority_result.reasons if priority_result else [],
-        "tumor_location": priority_result.location if priority_result else None,
         "uncertainty": uncertainty,
-        "shap_grade": shap_grade,
-        "shap_risk": shap_risk,
     }
 
     rendered = template.render(**context)

@@ -16,7 +16,7 @@ Columns extracted:
   tumor_grade     — G1/G2/G3/G4 raw string from TCGA
   primary_diagnosis — string
 
-Run from neuropriority/ with .venv active:
+Run from NeuroScan/ with .venv active:
   python src/stage2_feature_extraction/parse_tcga_clinical.py
 """
 from __future__ import annotations

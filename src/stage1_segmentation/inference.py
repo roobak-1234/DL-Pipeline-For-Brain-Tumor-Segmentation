@@ -61,12 +61,15 @@ def run_inference(
     model.eval()
 
     # Load 4 modalities directly as float32 to conserve RAM
+    orig_shape = None
     mod_tensors = []
     for k in MODALITY_KEYS:
         path = scan_paths[k]
         img = nib.load(path)
         raw_data = np.asarray(img.dataobj, dtype=np.float32)
-        # Downsample spatially by 2x to reduce memory requirement
+        if orig_shape is None:
+            orig_shape = raw_data.shape
+        # Downsample spatially by 2x to reduce memory requirement during SegResNet forward pass
         arr = raw_data[::2, ::2, ::2]
         del raw_data
 
@@ -81,7 +84,7 @@ def run_inference(
     # Stack modalities -> (1, 4, H, W, D)
     image = torch.stack(mod_tensors, dim=0).unsqueeze(0).to(device)
 
-    logger.info("Running optimized inference on device=%s | image shape=%s", device, image.shape)
+    logger.info("Running optimized inference on device=%s | downsampled shape=%s | original shape=%s", device, image.shape, orig_shape)
 
     # Use PyTorch inference_mode for maximum speed & lowest VRAM/RAM overhead
     with torch.inference_mode():
@@ -104,6 +107,13 @@ def run_inference(
     if device.type == "cuda":
         torch.cuda.empty_cache()
     gc.collect()
+
+    # Restore mask to full resolution matching original NIfTI grid
+    if orig_shape is not None and mask.shape != orig_shape:
+        from scipy.ndimage import zoom
+        zoom_factors = [orig_dim / mask_dim for orig_dim, mask_dim in zip(orig_shape, mask.shape)]
+        mask = zoom(mask, zoom_factors, order=0).astype(np.uint8)
+        logger.info("Restored mask to full resolution: %s", mask.shape)
 
     unique, counts = np.unique(mask, return_counts=True)
     meta = {

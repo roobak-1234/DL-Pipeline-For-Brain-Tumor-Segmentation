@@ -1,5 +1,5 @@
 # ============================================================
-# NeuroPriority — Central Configuration
+# NeuroScan — Central Configuration
 # ============================================================
 # All file paths, thresholds, and hyperparameters live here.
 # Source files must read values from this file; never hard-code.
@@ -24,6 +24,7 @@ paths:
     risk_model:       models/checkpoints/Risk_RSF.pkl
 
   reports_output:    reports/
+  masks_output:      segmented_masks/
 
 # ── Stage 1 — Segmentation ───────────────────────────────────
 segmentation:
@@ -86,7 +87,7 @@ explainability:
 # ── Stage 7 — Report ─────────────────────────────────────────
 report:
   template: src/stage7_report/templates/report_template.md.j2
-  institution: "NeuroPriority Medical AI System"
+  institution: "NeuroScan Clinical AI System"
   disclaimer: >
     This report is AI-generated and must be reviewed by a qualified
     neurosurgeon before clinical decisions are made.

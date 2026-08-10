@@ -1,11 +1,11 @@
-# NeuroPriority — Complete Project Context
+# NeuroScan — Complete Project Context
 *Save this file and share it at the start of a new session to resume exactly where we left off.*
 
 ---
 
 ## What This Project Is
 
-**NeuroPriority** is a VII Semester Final Year project.
+**NeuroScan** is a VII Semester Final Year project.
 It is an AI-powered clinical decision support system for brain tumor MRI analysis.
 A doctor uploads a brain MRI scan → the system runs it through a 5-stage pipeline → outputs a full clinical report with a surgery priority score.
 

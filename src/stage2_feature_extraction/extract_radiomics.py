@@ -128,7 +128,11 @@ def extract_features_lightweight(
     }
     extractor = featureextractor.RadiomicsFeatureExtractor(**settings)
 
-    # Enable only cheap feature classes
+    # Disable heavy wavelet/LoG filters and enable only Original image type
+    extractor.disableAllImageTypes()
+    extractor.enableImageTypeByName("Original")
+
+    # Enable only fast feature classes
     extractor.disableAllFeatures()
     extractor.enableFeatureClassByName("firstorder")
     extractor.enableFeatureClassByName("shape")

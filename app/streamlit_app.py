@@ -1,8 +1,7 @@
 """
-NeuroPriority — Streamlit Interface
-=====================================
-Thin UI layer over src/pipeline.py.
-Delegates processing to the 3-stage pipeline.
+NeuroScan — Streamlit Interface
+===============================
+Web application interface for the NeuroScan brain tumor analysis pipeline.
 
 Run with:
   streamlit run app/streamlit_app.py
@@ -10,7 +9,6 @@ Run with:
 import logging
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import streamlit as st
@@ -31,22 +29,12 @@ st.set_page_config(
 # ── Header ────────────────────────────────────────────────────────────────────
 st.title("NeuroScan")
 st.markdown(
-    "**3-Stage Deep Learning + ML Pipeline for Brain Tumor MRI Analysis**  \n"
-    "Stage 1: 3D Segmentation · Stage 2: Radiomics & Grade Prediction · Stage 3: Survival Risk Assessment"
+    "**Deep Learning & Radiomics Clinical Decision Support System**  \n"
+    "• **Stage 1:** 3D Brain Tumor Multi-Class Segmentation (MONAI SegResNet)  \n"
+    "• **Stage 2:** Radiomics & Histological Grade Prediction (XGBoost)  \n"
+    "• **Stage 3:** Survival Risk & Prognosis Assessment (Random Survival Forest)"
 )
 st.divider()
-
-# ── Sidebar ───────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.header("Patient Information")
-    patient_id = st.text_input("Patient ID", value="PATIENT-001")
-    patient_age = st.number_input("Patient Age (years)", min_value=1, max_value=120, value=55)
-    st.divider()
-    st.markdown("### About")
-    st.markdown(
-        "NeuroScan is an academic decision support system.  \n"
-        "**Do not use for clinical decisions.**"
-    )
 
 # ── File upload ───────────────────────────────────────────────────────────────
 st.subheader("Upload MRI Scans (.nii or .nii.gz)")
@@ -64,17 +52,23 @@ with col4:
 
 # ── Run pipeline ─────────────────────────────────────────────────────────────
 st.divider()
-run_btn = st.button("Run Full Pipeline", type="primary", use_container_width=True, icon=":material/play_arrow:")
+run_btn = st.button("Run Pipeline", type="primary", use_container_width=True, icon=":material/play_arrow:")
 
 if run_btn:
     if not all([t1_file, t1ce_file, t2_file, flair_file]):
         st.error("Please upload all four MRI modalities before running.", icon=":material/warning:")
         st.stop()
 
-    _TMP_BASE = Path(__file__).parent.parent / "tmp"
-    _TMP_BASE.mkdir(parents=True, exist_ok=True)
+    import gc
+    import shutil
+    import uuid
 
-    with tempfile.TemporaryDirectory(dir=str(_TMP_BASE)) as tmpdir:
+    _TMP_BASE = Path(__file__).parent.parent / "tmp" / "uploads"
+    _TMP_BASE.mkdir(parents=True, exist_ok=True)
+    tmpdir = _TMP_BASE / f"run_{uuid.uuid4().hex[:8]}"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+
+    try:
         scan_paths = {}
         for modality, uploaded in zip(
             ["t1", "t1c", "t2", "flair"],
@@ -82,37 +76,70 @@ if run_btn:
         ):
             orig_name = uploaded.name
             ext = ".nii.gz" if orig_name.endswith(".nii.gz") else ".nii"
-            path = Path(tmpdir) / f"{modality}{ext}"
+            path = tmpdir / f"{modality}{ext}"
             path.write_bytes(uploaded.read())
             scan_paths[modality] = str(path)
 
-        with st.spinner("Running NeuroScan 3-stage pipeline on uploaded scans..."):
-            try:
-                from src.pipeline import run_pipeline
-                report_path = run_pipeline(
-                    scan_paths=scan_paths,
-                    patient_id=patient_id,
-                    patient_age=float(patient_age),
-                    config_path=CONFIG_PATH,
-                    output_dir="reports",
-                    skip_explainability=True,
-                )
-                report_text = Path(report_path).read_text(encoding="utf-8")
+        with st.spinner("Running NeuroScan pipeline on uploaded scans..."):
+            # Automatically derive clean patient ID from uploaded filename
+            stem = Path(t1_file.name).name.replace(".nii.gz", "").replace(".nii", "")
+            for suffix in ["-t1n", "-t1c", "-t1", "_t1n", "_t1c", "_t1"]:
+                if suffix in stem:
+                    stem = stem.split(suffix)[0]
+                    break
+            resolved_pid = stem if stem else "Patient_Scan"
 
-                st.success(f"Pipeline complete! Report saved to `{report_path}`", icon=":material/check_circle:")
-                st.divider()
+            from src.pipeline import run_pipeline
+            report_path = run_pipeline(
+                scan_paths=scan_paths,
+                patient_id=resolved_pid,
+                patient_age=55.0,
+                config_path=CONFIG_PATH,
+                output_dir="reports",
+                skip_explainability=True,
+            )
+            report_text = Path(report_path).read_text(encoding="utf-8")
 
-                st.subheader("Generated Clinical Report")
-                st.markdown(report_text)
+            masks_dir = Path("segmented_masks")
+            mask_file = masks_dir / f"mask_{resolved_pid}.nii.gz"
 
+            st.success(f"Pipeline complete! Report saved to `{report_path}` and 3D Mask saved to `{masks_dir}/`", icon=":material/check_circle:")
+            st.divider()
+
+            # ── Download Actions ─────────────────────────────────────────
+            st.markdown("### Export & Downloads")
+            dcol1, dcol2 = st.columns(2)
+            with dcol1:
                 st.download_button(
-                    label="Download Report (Markdown)",
+                    label="Download Clinical Report (.md)",
                     data=report_text,
                     file_name=Path(report_path).name,
                     mime="text/markdown",
-                    icon=":material/download",
+                    icon=":material/description:",
+                    use_container_width=True,
                 )
+            with dcol2:
+                if mask_file.exists():
+                    st.download_button(
+                        label="Download 3D Segmented Mask (.nii.gz)",
+                        data=mask_file.read_bytes(),
+                        file_name=mask_file.name,
+                        mime="application/gzip",
+                        icon=":material/medical_services:",
+                        help="Stored in segmented_masks/ folder. Can be opened in ITK-SNAP or 3D Slicer.",
+                        use_container_width=True,
+                    )
 
-            except Exception as exc:
-                st.error(f"Pipeline failed: {exc}", icon=":material/error:")
-                st.exception(exc)
+            st.divider()
+            st.subheader("Generated Clinical Report")
+            st.markdown(report_text)
+
+    except Exception as exc:
+        st.error(f"Pipeline failed: {exc}", icon=":material/error:")
+        st.exception(exc)
+    finally:
+        gc.collect()
+        try:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        except Exception:
+            pass

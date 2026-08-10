@@ -1,6 +1,6 @@
-# NeuroPriority
+# NeuroScan
 
-> **Final-Year Academic Project** — 7-stage deep learning + classical ML pipeline
+> **Final-Year Academic Project** — Deep learning + classical ML pipeline
 > for brain tumor MRI analysis: segmentation → grade prediction → risk prediction
 > → priority scoring → explainability → clinical report.
 
@@ -9,7 +9,7 @@
 ## Project Structure
 
 ```
-neuropriority/
+NeuroScan/
 ├── .venv/                          ← virtual environment (gitignored)
 ├── requirements.txt
 ├── config/
