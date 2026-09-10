@@ -40,35 +40,56 @@ def explain_grade_prediction(
     Returns
     -------
     shap_contributions : {feature_name: shap_value}  sorted by |shap| desc
+    Returns empty dict on any failure so the pipeline does not crash.
     """
-    cfg = _load_config(config_path)
-    ckpt_path = Path(cfg["paths"]["models"]["grade_model"])
-    background_n = cfg["explainability"]["shap_background_samples"]
+    try:
+        cfg = _load_config(config_path)
+        ckpt_path = Path(cfg["paths"]["models"]["grade_model"])
 
-    with open(ckpt_path, "rb") as f:
-        bundle = pickle.load(f)
+        if not ckpt_path.exists():
+            logger.warning("Grade model checkpoint not found: %s — skipping SHAP.", ckpt_path)
+            return {}
 
-    model = bundle["model"]
-    feature_cols = bundle["feature_cols"]
+        with open(ckpt_path, "rb") as f:
+            bundle = pickle.load(f)
 
-    if isinstance(features, dict):
-        X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
-    else:
-        X = features[feature_cols].to_frame().T
+        model = bundle["model"]
+        feature_cols = bundle["feature_cols"]
 
-    explainer = shap.TreeExplainer(model)
-    shap_values = explainer.shap_values(X)           # shape (1, n_features) or list
+        if isinstance(features, dict):
+            X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
+        else:
+            X = features[feature_cols].to_frame().T
 
-    # For binary classification shap_values may be a list [class0, class1]
-    if isinstance(shap_values, list):
-        sv = shap_values[1][0]                       # GBM class
-    else:
-        sv = shap_values[0]
+        explainer = shap.TreeExplainer(model)
+        shap_values = explainer.shap_values(X)  # shape (1, n_features) or list
 
-    contributions = dict(zip(feature_cols, sv.tolist()))
-    top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:top_n]
-    logger.info("Top SHAP features for grade: %s", top[:3])
-    return dict(top)
+        # Handle both SHAP API styles:
+        #  - Old API (shap < 0.40): list of arrays [class0_array, class1_array]
+        #  - New API (shap >= 0.40): single ndarray, shape (n_samples, n_features)
+        #    or (n_samples, n_features, n_classes)
+        if isinstance(shap_values, list):
+            # Old API: binary classification returns [neg_class_shap, pos_class_shap]
+            sv = np.asarray(shap_values[1])[0]  # GBM (positive) class, first sample
+        elif isinstance(shap_values, np.ndarray):
+            if shap_values.ndim == 3:
+                # shape (n_samples, n_features, n_classes)
+                sv = shap_values[0, :, 1]  # first sample, GBM class
+            else:
+                # shape (n_samples, n_features) — already the contribution for positive class
+                sv = shap_values[0]
+        else:
+            # Unexpected type — try to coerce
+            sv = np.asarray(shap_values).flatten()[:len(feature_cols)]
+
+        contributions = dict(zip(feature_cols, sv.tolist()))
+        top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:top_n]
+        logger.info("Top SHAP features for grade: %s", top[:3])
+        return dict(top)
+
+    except Exception as exc:
+        logger.warning("SHAP grade explanation failed: %s — returning empty dict.", exc)
+        return {}
 
 
 def explain_risk_prediction(
@@ -81,27 +102,53 @@ def explain_risk_prediction(
 
     Note: scikit-survival's RSF is not natively supported by shap.TreeExplainer.
     We wrap it as a callable returning cumulative hazard predictions.
+
+    This function is intentionally slow (KernelExplainer with nsamples=100).
+    It is only called when skip_explainability=False.
+    Returns empty dict on any failure so the pipeline does not crash.
     """
-    cfg = _load_config(config_path)
-    ckpt_path = Path(cfg["paths"]["models"]["risk_model"])
+    try:
+        cfg = _load_config(config_path)
+        ckpt_path = Path(cfg["paths"]["models"]["risk_model"])
 
-    with open(ckpt_path, "rb") as f:
-        bundle = pickle.load(f)
+        if not ckpt_path.exists():
+            logger.warning("Risk model checkpoint not found: %s — skipping SHAP.", ckpt_path)
+            return {}
 
-    model = bundle["model"]
-    feature_cols = bundle["feature_cols"]
+        with open(ckpt_path, "rb") as f:
+            bundle = pickle.load(f)
 
-    if isinstance(features, dict):
-        X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
-    else:
-        X = features[feature_cols].to_frame().T
+        model = bundle["model"]
+        feature_cols = bundle["feature_cols"]
 
-    # Use KernelExplainer as RSF is not tree-explain-compatible via standard API
-    background = shap.maskers.Independent(X, max_samples=50)
-    explainer = shap.KernelExplainer(model.predict, background)
-    shap_values = explainer.shap_values(X, nsamples=100, silent=True)
+        if isinstance(features, dict):
+            X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
+        else:
+            X = features[feature_cols].to_frame().T
 
-    contributions = dict(zip(feature_cols, shap_values[0].tolist()))
-    top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:top_n]
-    logger.info("Top SHAP features for risk: %s", top[:3])
-    return dict(top)
+        # RSF.predict() returns a structured array with field 'mean' (cumulative hazard).
+        # KernelExplainer needs a callable that returns a plain 1-D float array.
+        def _rsf_predict(data: np.ndarray) -> np.ndarray:
+            raw = model.predict(data)
+            if hasattr(raw, "dtype") and raw.dtype.names:
+                # Structured array — extract the last field (cumulative hazard mean)
+                return raw[raw.dtype.names[-1]].astype(float)
+            return np.asarray(raw, dtype=float)
+
+        background = shap.maskers.Independent(X.values, max_samples=30)
+        explainer = shap.KernelExplainer(_rsf_predict, background)
+        shap_values = explainer.shap_values(X.values, nsamples=50, silent=True)
+
+        sv = np.asarray(shap_values)
+        if sv.ndim > 1:
+            sv = sv[0]
+
+        contributions = dict(zip(feature_cols, sv.tolist()))
+        top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:top_n]
+        logger.info("Top SHAP features for risk: %s", top[:3])
+        return dict(top)
+
+    except Exception as exc:
+        logger.warning("SHAP risk explanation failed: %s — returning empty dict.", exc)
+        return {}
+

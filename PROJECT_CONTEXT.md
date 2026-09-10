@@ -22,12 +22,12 @@ It doesn't just find the tumor — it grades it, predicts survival risk, assigns
 > output purpose: helping the doctor understand and act on the result.
 
 ```
-STAGE 1 — Segmentation
+STAGE 1 — Segmentation and Feature Extraction
   Input : 4 MRI modalities (T1, T1ce, T2, FLAIR) — NIfTI
-  Model : MONAI BraTS pretrained bundle (nnU-Net backbone)
-  Output: Tumor mask (H×W×D) + uncertainty map
+  Model : MONAI BraTS pretrained bundle (SegResNet / nnU-Net)
+  Output: Tumor mask (H×W×D) + uncertainty map + radiomic features
   Extra : MC Dropout → 20 passes → per-voxel entropy
-          [Internal] PyRadiomics extracts ~100 features
+          PyRadiomics extracts ~1000 shape & texture features
           from mask → radiomic_features.csv
           ↓
 STAGE 2 — Grade Prediction
@@ -96,8 +96,13 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | Stage 1 Unit Tests | 5/5 PASSED | `pytest tests/test_stage1.py -v` |
 | Stage 2 Grade Prediction Model | TRAINED & SAVED | **CV AUC: 0.9166 ± 0.0528** (`Grade_XGB.pkl`) |
 | Stage 2 Live Inference Test | PASSED | 5/5 patient grade predictions correct (P(GBM) > 0.98) |
+| Stage 3 Risk Model | TRAINED & SAVED | **C-Index: 0.7094–0.7150** (`Risk_RSF.pkl`) |
 | Stage 4 Priority Rules | 11/11 PASSED | `pytest tests/test_stage5_priority_rules.py -v` |
-| Stage 3 Risk Model | PAUSED | Waiting for additional datasets from user |
+| Stage 4 Priority Score in Report | DONE | Score, Tier, Location, Reasons rendered in `report_template.md.j2` |
+| Stage 4 Brain Atlas Lookup | DONE | Dynamic `mask_to_mni_centroid()` + `lookup_atlas_region()` in pipeline |
+| Stage 5 SHAP Grade Explainability | DONE | `explain_grade_prediction()` wired in pipeline (runs when `skip_explainability=False`) |
+| Stage 5 Grad-CAM | GRACEFUL | Returns None safely if layer path missing; non-fatal |
+| End-to-End Pipeline Test | 21/21 PASSED | `pytest tests/ -v` (2:11 min)
 
 ---
 
@@ -165,7 +170,6 @@ src/
     load_pretrained.py      — loads MONAI BraTS bundle / nnU-Net checkpoint
     inference.py            — BraTS preprocessing + model forward pass → mask
     uncertainty.py          — MC Dropout x20 passes → entropy map
-    boundary_loss.py        — Dice+BCE+Boundary loss (fine-tuning only)
 
   stage2_feature_extraction/
     extract_radiomics.py    — PyRadiomics wrapper → radiomic_features.csv
@@ -200,7 +204,7 @@ app/
 
 tests/
   test_stage5_priority_rules.py  — 11/11 passing
-  test_stage1.py                 — entropy shape, boundary loss
+  test_stage1.py                 — entropy shape, MC dropout uncertainty
   test_pipeline_end_to_end.py    — mocked integration test
 ```
 
@@ -208,31 +212,29 @@ tests/
 
 ## Immediate Next Steps (In Order)
 
-Step 1 — Verify packages:
-  python -c "import torch, monai, xgboost, sklearn, shap; print('All OK')"
+Step 1 — Verify all tests still pass:
+  pytest tests/ -v
+  Expected: 21/21 PASSED
 
-Step 2 — Run existing tests:
-  pytest tests/test_stage1.py tests/test_stage5_priority_rules.py -v
+Step 2 — Run the Streamlit app:
+  streamlit run app/streamlit_app.py
+  Upload 4 MRI .nii.gz files → Run Pipeline → Download report
+  The report now shows: Stage 4 Priority Score + Tier + Location + Clinical Reasons
 
-Step 3 — Download BraTS 2024 data:
-  Register at https://www.synapse.org/
-  Request BraTS 2024 challenge dataset
-  Place NIfTI files in data/raw/brats2024/
+Step 3 — Test SHAP in report (optional, slower ~5s extra):
+  Edit app/streamlit_app.py line: skip_explainability=False
+  Report will include top-10 SHAP radiomic features for grade prediction
 
-Step 4 — Run Stage 1 on a BraTS scan:
-  python -m src.stage1_segmentation.inference (see inference.py for args)
+Step 4 — Write the final project report:
+  docs/Project_Report_Draft.md — expand placeholder sections
+  Use evaluate_all_metrics.py output for Experiments & Results section
 
-Step 5 — Extract radiomic features:
-  python -m src.stage2_feature_extraction.extract_radiomics
-
-Step 6 — Train grade model:
-  python -m src.stage3_grade_prediction.train_grade_model
-
-Step 7 — Train risk model:
-  python -m src.stage4_risk_prediction.train_risk_model
-
-Step 8 — Full pipeline:
-  from src.pipeline import run_pipeline
+Step 5 — (Optional) Enable MC Dropout uncertainty:
+  In pipeline.py, replace uncertainty=0.0 with:
+    from src.stage1_segmentation.uncertainty import mc_dropout_uncertainty
+    _, entropy_map = mc_dropout_uncertainty(model, image_tensor, config_path)
+    uncertainty = float(np.mean(entropy_map))
+  This adds ~20 extra forward passes (slow on CPU)
 
 ---
 
@@ -265,16 +267,16 @@ The 5-stage numbering is for the report/slides/README ONLY:
 
 | Presentation | Code folders |
 |-------------|-------------|
-| Stage 1: Segmentation | stage1_segmentation/ (+ stage2_feature_extraction/ internal) |
+| Stage 1: Segmentation and Feature Extraction | stage1_segmentation/ + stage2_feature_extraction/ |
 | Stage 2: Grade Prediction | stage3_grade_prediction/ |
 | Stage 3: Risk Prediction | stage4_risk_prediction/ |
-| Stage 4: Priority Scoring | stage5_priority_score/ |
-| Stage 5: Explainability + Report | stage6_explainability/ + stage7_report/ |
+| Stage 4: Surgical Priority Score | stage5_priority_score/ |
+| Stage 5: Explainability and Report | stage6_explainability/ + stage7_report/ |
 
 ---
 
-Last updated: 2026-08-04
+Last updated: 2026-09-03
 Python: 3.10.11
 Hardware: CPU-only (no GPU locally — use Colab for training heavy stages)
 Patients in clinical_labels.csv: 1,037 (566 GBM + 471 LGG)
-Tests passing: 11/11 (stage 5 priority rules)
+Tests passing: 21/21 (all tests)

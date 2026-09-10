@@ -58,30 +58,3 @@ class TestMCDropoutUncertainty:
         mean_pred, _ = mc_dropout_uncertainty(model, image, config_path="config/config.yaml")
         assert np.all(mean_pred >= 0) and np.all(mean_pred < n_classes)
 
-
-class TestBoundaryLoss:
-    """Test boundary loss computation."""
-
-    def test_loss_returns_scalar(self):
-        from src.stage1_segmentation.boundary_loss import BoundaryAwareLoss
-
-        loss_fn = BoundaryAwareLoss()
-        B, C, H, W, D = 1, 4, 8, 8, 8
-        logits = torch.randn(B, C, H, W, D)
-        targets = torch.zeros(B, 1, H, W, D, dtype=torch.long)
-
-        loss = loss_fn(logits, targets)
-        assert loss.ndim == 0, "Loss should be a scalar"
-        assert loss.item() >= 0
-
-    def test_loss_with_dist_maps(self):
-        from src.stage1_segmentation.boundary_loss import BoundaryAwareLoss
-
-        loss_fn = BoundaryAwareLoss(w_bd=0.2)
-        B, C, H, W, D = 1, 4, 8, 8, 8
-        logits = torch.randn(B, C, H, W, D)
-        targets = torch.zeros(B, 1, H, W, D, dtype=torch.long)
-        dist_maps = torch.rand(B, C, H, W, D)
-
-        loss = loss_fn(logits, targets, dist_maps)
-        assert torch.isfinite(loss)

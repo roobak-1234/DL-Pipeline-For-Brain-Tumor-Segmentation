@@ -67,7 +67,14 @@ def predict_risk(
     feature_map = {"age": float(age), "grade_gbm": float(grade_gbm)}
     X = np.array([[feature_map.get(c, 0.0) for c in feature_cols]])
 
-    risk_score = float(model.predict(X)[0])
+    # Raw ensemble hazard score from Random Survival Forest
+    raw_risk = float(model.predict(X)[0])
+
+    # Standardize raw cumulative hazard score (training cohort range ~48.0 to ~1750.0) into a bounded 0-100 scale
+    MIN_RAW_RISK = 48.0
+    MAX_RAW_RISK = 1750.0
+    risk_score_100 = np.clip((raw_risk - MIN_RAW_RISK) / (MAX_RAW_RISK - MIN_RAW_RISK) * 100.0, 0.0, 100.0)
+    risk_score = round(float(risk_score_100), 1)
 
     surv_fn = model.predict_survival_function(X, return_array=False)[0]
     times = surv_fn.x
@@ -78,5 +85,13 @@ def predict_risk(
     else:
         survival_prob = float(probs[-1])
 
-    logger.info("Risk prediction: age=%.1f grade=%s -> risk_score=%.3f P(surv>%dd)=%.3f", age, grade, risk_score, time_horizon, survival_prob)
+    logger.info(
+        "Risk prediction: age=%.1f grade=%s -> raw_risk=%.2f standardized_risk_score=%.1f/100 P(surv>%dd)=%.3f",
+        age,
+        grade,
+        raw_risk,
+        risk_score,
+        time_horizon,
+        survival_prob,
+    )
     return risk_score, survival_prob

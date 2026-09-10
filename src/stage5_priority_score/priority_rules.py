@@ -78,11 +78,17 @@ def compute_priority_score(
     score += grade_score
 
     # ── Risk component (0–30) — risk_score normalised to [0,1] ─
-    # Risk score from RSF is cumulative hazard; clamp to [0, 5] then /5
-    risk_normalised = min(risk_score / 5.0, 1.0)
+    # Supports both 0–100 standardized risk score and legacy 0–5 scale
+    if risk_score > 5.0:
+        risk_normalised = min(max(risk_score / 100.0, 0.0), 1.0)
+    else:
+        risk_normalised = min(max(risk_score / 5.0, 0.0), 1.0)
     risk_component = weights["risk"] * risk_normalised
     score += risk_component
-    reasons.append(f"Survival risk score: {risk_score:.2f} → component {risk_component:.1f}/30")
+    if risk_score > 5.0:
+        reasons.append(f"Survival risk score: {risk_score:.1f}/100 → component {risk_component:.1f}/30")
+    else:
+        reasons.append(f"Survival risk score: {risk_score:.2f} → component {risk_component:.1f}/30")
 
     # ── Location component (0–25) ─────────────────────────────
     if location in critical_regions:

@@ -13,6 +13,14 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
+
+def _load_config(config_path: str = "config/config.yaml") -> dict:
+    if not Path(config_path).exists():
+        config_path = "config/Config.yaml"
+    with open(config_path, "r") as f:
+        return yaml.safe_load(f)
+
+
 # ── Fixed Q&A knowledge base ─────────────────────────────────────────────────
 # Extend this list as needed. Format: (question_category, canonical_answer)
 QA_PAIRS: List[Tuple[str, str]] = [
@@ -140,6 +148,3 @@ def answer_question(
     return answer
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
-    with open(config_path, "r") as f:
-        return yaml.safe_load(f)

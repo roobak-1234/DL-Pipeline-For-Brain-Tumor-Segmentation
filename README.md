@@ -1,3 +1,14 @@
+---
+title: NeuroScan
+emoji: 🧠
+colorFrom: blue
+colorTo: indigo
+sdk: streamlit
+sdk_version: 1.35.0
+app_file: app/streamlit_app.py
+pinned: false
+---
+
 # NeuroScan
 
 > **Final-Year Academic Project** — Deep learning + classical ML pipeline

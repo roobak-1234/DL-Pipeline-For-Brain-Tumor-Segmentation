@@ -81,8 +81,11 @@ priority_score:
 
 # ── Stage 6 — Explainability ─────────────────────────────────
 explainability:
-  gradcam_target_layer: "model.encoder.layer4"
-  shap_background_samples: 100
+  # SegResNet encoder is a Sequential — index 3 = last (deepest) encoder block.
+  # If this path fails at runtime, gradcam.py auto-discovers the last Conv3d layer.
+  gradcam_target_layer: "encoder.3"
+  gradcam_save_dir: "reports/gradcam"
+  shap_background_samples: 50   # reduced from 100 for CPU speed
 
 # ── Stage 7 — Report ─────────────────────────────────────────
 report:
