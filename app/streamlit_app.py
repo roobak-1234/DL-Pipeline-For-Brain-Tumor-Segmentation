@@ -10,7 +10,6 @@ Features:
   - View segmentation voxel stats chart
   - Download clinical report (.md) and 3D mask (.nii.gz)
   - View Grad-CAM heatmap inline
-  - Clinical QA chatbot (TF-IDF, no API)
 
 Run with:
   streamlit run app/streamlit_app.py           (from project root)
@@ -323,29 +322,3 @@ if run_btn:
             shutil.rmtree(tmpdir, ignore_errors=True)
         except Exception:
             pass
-
-# ── Clinical QA Chatbot ───────────────────────────────────────────────────────
-st.divider()
-st.subheader("💬 Clinical QA Assistant")
-st.caption(
-    "Ask a clinical question about the NeuroScan results. "
-    "Answers are matched offline using TF-IDF — no internet required."
-)
-
-with st.form("qa_form", clear_on_submit=False):
-    qa_query = st.text_input(
-        "Your question:",
-        placeholder="e.g. What does an Urgent priority score mean? What is GBM?",
-        label_visibility="collapsed",
-    )
-    qa_submit = st.form_submit_button("Ask", use_container_width=True)
-
-if qa_submit and qa_query.strip():
-    try:
-        from src.stage7_report.qa_matcher import answer_question
-        answer = answer_question(qa_query.strip(), config_path=CONFIG_PATH)
-        st.info(f"**Answer:** {answer}", icon="🩺")
-    except Exception as qa_err:
-        st.warning(f"QA system error: {qa_err}")
-elif qa_submit:
-    st.warning("Please enter a question first.")
