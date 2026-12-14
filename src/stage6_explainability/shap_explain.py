@@ -24,6 +24,18 @@ def _load_config(config_path: str = "config/config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
+
+def _safe_float(v) -> float:
+    """Coerce a value to float, returning 0.0 on failure (handles strings like '[5E-1]')."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        s = str(v).strip().strip("[]").strip()
+        return float(s)
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def explain_grade_prediction(
     features: dict | pd.Series,
     config_path: str = "config/config.yaml",
@@ -57,11 +69,13 @@ def explain_grade_prediction(
         feature_cols = bundle["feature_cols"]
 
         if isinstance(features, dict):
-            X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
+            X = pd.DataFrame([{c: _safe_float(features.get(c, 0.0)) for c in feature_cols}])
         else:
-            X = features[feature_cols].to_frame().T
+            X = features[feature_cols].to_frame().T.apply(pd.to_numeric, errors="coerce").fillna(0.0)
 
+        # Note: SHAP _tree.py has been patched to strip '[...]' from XGBoost 3.x base_score.
         explainer = shap.TreeExplainer(model)
+
         shap_values = explainer.shap_values(X)  # shape (1, n_features) or list
 
         # Handle both SHAP API styles:
@@ -82,7 +96,13 @@ def explain_grade_prediction(
             # Unexpected type — try to coerce
             sv = np.asarray(shap_values).flatten()[:len(feature_cols)]
 
-        contributions = dict(zip(feature_cols, sv.tolist()))
+        # SHAP explains the model's class 1. The label encoder sorts classes (GBM=0, LGG=1), so flip the sign
+        # to make positive values always mean "towards GBM", as the report states.
+        classes = list(getattr(bundle.get("label_encoder"), "classes_", ["LGG", "GBM"]))
+        if len(classes) == 2 and classes[1] != "GBM":
+            sv = -np.asarray(sv)
+
+        contributions = dict(zip(feature_cols, np.asarray(sv).tolist()))
         top = sorted(contributions.items(), key=lambda x: abs(x[1]), reverse=True)[:top_n]
         logger.info("Top SHAP features for grade: %s", top[:3])
         return dict(top)
@@ -122,9 +142,9 @@ def explain_risk_prediction(
         feature_cols = bundle["feature_cols"]
 
         if isinstance(features, dict):
-            X = pd.DataFrame([{c: features.get(c, 0.0) for c in feature_cols}])
+            X = pd.DataFrame([{c: _safe_float(features.get(c, 0.0)) for c in feature_cols}])
         else:
-            X = features[feature_cols].to_frame().T
+            X = features[feature_cols].to_frame().T.apply(pd.to_numeric, errors="coerce").fillna(0.0)
 
         # RSF.predict() returns a structured array with field 'mean' (cumulative hazard).
         # KernelExplainer needs a callable that returns a plain 1-D float array.
@@ -135,9 +155,12 @@ def explain_risk_prediction(
                 return raw[raw.dtype.names[-1]].astype(float)
             return np.asarray(raw, dtype=float)
 
-        background = shap.maskers.Independent(X.values, max_samples=30)
+        # Use a zero-vector as background baseline.
+        # Using X itself as background makes all SHAP values = 0 (no difference to explain).
+        # A zero vector represents the "absence of all features" — a neutral reference point.
+        background = np.zeros((1, len(feature_cols)), dtype=np.float64)
         explainer = shap.KernelExplainer(_rsf_predict, background)
-        shap_values = explainer.shap_values(X.values, nsamples=50, silent=True)
+        shap_values = explainer.shap_values(X.values, nsamples=100, silent=True)
 
         sv = np.asarray(shap_values)
         if sv.ndim > 1:

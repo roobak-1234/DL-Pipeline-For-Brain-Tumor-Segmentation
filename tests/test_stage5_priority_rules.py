@@ -161,3 +161,21 @@ class TestScoreProperties:
         critical = compute_priority_score(location="Brainstem", **base_kwargs)
         non_critical = compute_priority_score(location="Frontal Pole", **base_kwargs)
         assert critical.score > non_critical.score
+
+
+class TestUncertaintyReviewFlag:
+    """Uncertainty flags the case for manual review; it never changes urgency."""
+
+    def test_uncertainty_does_not_change_score(self):
+        kw = dict(grade="LGG", risk_score=1.0, location="Frontal Pole", config_path=CONFIG)
+        low = compute_priority_score(uncertainty=0.0, **kw)
+        high = compute_priority_score(uncertainty=0.9, **kw)
+        assert low.score == high.score
+        assert not low.needs_review and high.needs_review
+
+    def test_tumour_uncertainty_ignores_background(self):
+        import numpy as np
+        from src.stage1_segmentation.uncertainty import tumour_uncertainty
+        ent = np.zeros((4, 4, 4)); ent[0, 0, 0] = 0.6
+        mask = np.zeros((4, 4, 4), dtype=np.uint8); mask[0, 0, 0] = 2
+        assert tumour_uncertainty(ent, mask) == 0.6

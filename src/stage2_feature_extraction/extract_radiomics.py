@@ -36,6 +36,7 @@ def extract_features(
     patient_id: str,
     config_path: str = "config/config.yaml",
     append: bool = True,
+    save_csv: bool = True,
 ) -> Dict[str, float]:
     """
     Extract radiomic features for a single patient scan.
@@ -47,6 +48,7 @@ def extract_features(
     patient_id  : str  — identifier written to the output CSV
     config_path : str
     append      : bool — if True, append row to existing CSV; else overwrite
+    save_csv    : bool — False for app inference, so new patients never enter the training CSV
 
     Returns
     -------
@@ -74,6 +76,8 @@ def extract_features(
         if not k.startswith("diagnostics_") and _is_numeric(v)
     }
     features["patient_id"] = patient_id
+    if not save_csv:
+        return features
 
     # Persist to CSV
     output_csv.parent.mkdir(parents=True, exist_ok=True)

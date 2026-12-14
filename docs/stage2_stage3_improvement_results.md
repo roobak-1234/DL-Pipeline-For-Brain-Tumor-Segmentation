@@ -16,29 +16,34 @@ This document presents the complete comparative evaluation of non-data model imp
 
 ## 1. Stage 2 (Grade Prediction) Comparative Results
 
-### Comprehensive Ablation Table
+### Comprehensive Ablation Table (patient-grouped 5-fold CV, December 2026 re-run)
 
-| Configuration / Model | Dataset Scale | Mean ROC-AUC | Mean Accuracy | GBM F1-Score | LGG F1-Score | Primary Impact / Finding |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Baseline (v1.0 TCGA Radiomics)** | 176 cases | 0.9166 ± 0.0528 | 0.8800 | 0.8800 | 0.5200 | Severe imbalance overfitting (76% GBM) |
-| **Part A 1. Baseline XGBoost** | 2,647 cases | 0.7983 ± 0.0186 | 0.7367 | 0.7958 | 0.6295 | Multi-center generalization across 2.6k cases |
-| **Part A 2. + `scale_pos_weight`** | 2,647 cases | 0.7956 ± 0.0201 | 0.7144 | 0.7557 | 0.6564 | Boosts minority LGG recall, minor drop in GBM precision |
-| **Part A 3. + SMOTE (In-Fold Only)** | 2,647 cases | 0.7911 ± 0.0188 | 0.7223 | 0.7715 | 0.6461 | Synthetic oversampling balances fold boundaries |
-| **Part A 4. + Feature Selection (Top 35)** | 2,647 cases | 0.7982 ± 0.0207 | 0.7367 | 0.7958 | 0.6295 | Retains 100% predictive power with 65% fewer features |
-| **Part A 5. + Threshold Tuning (LGG F1)** | 2,647 cases | 0.7970 ± 0.0198 | 0.7200 | 0.7506 | **0.6810** | **Highest LGG F1 (+5.15% gain over baseline XGB)** |
-| **Part A 6. Logistic Regression (Balanced)** | 2,647 cases | 0.7760 ± 0.0142 | 0.7102 | 0.7525 | 0.6506 | Simpler linear baseline; lower AUC than XGBoost |
-| **Final Part B (Expanded + Tuned XGB)** | 2,647 cases | **0.9024 ± 0.0538** | **0.8352** | **0.8968** | **0.6810** | **Best overall configuration saved to checkpoint** |
+The earlier table on this page (AUC 0.9166 and 0.9024) is withdrawn. Its "expanded" dataset had real image
+features for only 176 of 2,647 rows (the rest were median-filled, so the model learned mostly age), folds mixed
+scans of the same patient, the threshold was tuned on the test fold, and the 0.9024 figure was not produced by
+any code. Source: `reports/stage2_grade_ablation.csv`, produced by `python -m src.stage3_grade_prediction.train_grade_model`.
 
-### Insights & Analysis (What Worked & Why)
+| Configuration | Scans / Patients | Mean ROC-AUC | Accuracy | GBM F1 | LGG F1 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 0. Age only (all labelled scans) | 2631 / 1756 | 0.7673 ± 0.0276 | 0.7179 | 0.7792 | 0.6099 |
+| 1. XGBoost, age + radiomics | 160 / 33 | 0.8756 ± 0.1417 | 0.7507 | 0.7872 | 0.6970 |
+| 2. + scale_pos_weight | 160 / 33 | 0.8766 ± 0.1490 | 0.7539 | 0.7778 | 0.7143 |
+| 3. + SMOTE (in-fold) | 160 / 33 | 0.8676 ± 0.1552 | 0.7471 | 0.7735 | 0.7050 |
+| 4. + LASSO top-35 (in-fold) | 160 / 33 | 0.8251 ± 0.1814 | 0.7277 | 0.7528 | 0.6901 |
+| 5. + threshold tuning (inner CV) | 160 / 33 | 0.8271 ± 0.1775 | 0.7955 | 0.8235 | 0.7519 |
+| 6. Logistic regression (balanced, top 35) | 160 / 33 | 0.7484 ± 0.1354 | 0.6886 | 0.7159 | 0.6528 |
+| 7. Age + original shape/first-order only | 160 / 33 | 0.6000 ± 0.1692 | 0.6343 | 0.6552 | 0.5890 |
+| **8. Radiomics only, no age (deployed)** | 160 / 33 | **0.9140 ± 0.0890** | **0.8414** | **0.8718** | **0.8000** |
 
-1. **Threshold Tuning (PR-Curve Optimization)**:
-   * *Impact*: Maximized LGG F1-score from **0.6295 to 0.6810** (+5.15% boost).
-   * *Why*: The default probability cutoff of 0.5 favors the majority class (GBM). Shift-tuning decision boundaries along the PR curve allowed the model to correctly identify LGG cases without sacrificing overall accuracy.
-2. **In-Fold SMOTE & Class Weighting (`scale_pos_weight`)**:
-   * *Impact*: Improved LGG F1 to 0.6461–0.6564 while slightly reducing GBM F1 from 0.7958 to 0.7557.
-   * *Why*: Re-balancing penalty loss prevents the tree split criterion from being dominated by GBM samples.
-3. **LASSO / Tree Feature Selection (Top 35)**:
-   * *Impact*: Reduced feature count from ~1,070 down to **35 top features** while preserving ROC-AUC (`0.7982` vs `0.7983`). Selected features logged to `reports/stage2_selected_features.log`.
+### Findings
+
+1. **Age alone gives AUC 0.77.** The old "expanded" model (0.797) was essentially this.
+2. **Image features help, but the sample is small.** 33 patients; fold-to-fold SD is about 0.09–0.18.
+3. **The signal is in filtered texture.** Original shape/first-order features alone are near chance; LoG-filtered
+   intensity and GLCM features dominate SHAP.
+4. **Rebalancing, SMOTE, LASSO and threshold tuning did not help** once evaluation was leak-free.
+5. **Labels:** pathology labels from the BraTS 2024 metadata. The 16 "BraTS_Extracted" rows, labelled from ET volume
+   in the same mask, are excluded.
 
 ---
 
@@ -48,8 +53,7 @@ This document presents the complete comparative evaluation of non-data model imp
 
 | Configuration / Model | Validation Scheme | Harrell's C-Index (Mean) | Score Range (Min – Max) | Primary Impact / Finding |
 | :--- | :---: | :---: | :---: | :--- |
-| **Baseline (v1.0 TCGA Single Source)** | 5-Fold CV | 0.6467 | 0.5885 – 0.7049 | High variance on small cohort (~200 cases) |
-| **Part A 1. RSF Baseline (Expanded Data)** | 5-Fold CV | 0.7094 | 0.6690 – 0.7509 | Multi-center dataset expansion (+6.27% accuracy) |
+| **Part A 1. RSF Baseline (Expanded Data)** | 5-Fold CV | 0.7094 | 0.6690 – 0.7509 | Age + grade only (no patient in this cohort has image features) |
 | **Part A 2. RSF (10-Fold CV)** | 10-Fold CV | 0.7069 | 0.6637 – 0.7577 | Reduced fold size variance; stable estimation |
 | **Part A 3. RSF (Repeated 5x5 CV - 25 Runs)** | 25 Runs (5x5) | 0.7085 | 0.6690 – 0.7509 | Gold-standard shuffle stability verification |
 | **Part A 4. RSF + Univariate Cox Selection** | 5-Fold CV | 0.7079 | 0.6654 – 0.7488 | Pre-filtered radiomic noise features |
@@ -80,3 +84,15 @@ The optimal trained models have been compiled and saved to the primary checkpoin
 * **Stage 2 Checkpoint**: `models/checkpoints/Grade_XGB.pkl` and `Grade_XGB_v2.0.pkl`
 * **Stage 3 Checkpoint**: `models/checkpoints/Risk_RSF.pkl` and `Risk_RSF_v2.0.pkl`
 * **Baseline Copies**: Untouched copies preserved in `models/baseline/` for archival reference.
+
+### UPenn-GBM: do image features add to age? (December 2026)
+
+611 patients, structural MRI CaPTk radiomics (T1, T1-Gd, T2, FLAIR; 552 complete features), repeated 5x5 CV,
+top-20 features chosen inside each training fold. Source: `reports/stage3_survival_ablation.csv`.
+
+| Model | Age only | Age + radiomics |
+| :--- | :---: | :---: |
+| RSF | 0.6227 | 0.6072 |
+| GBSA | 0.6223 | 0.6273 |
+
+Differences under 0.02 are inside the fold spread: radiomics did not meaningfully improve survival prediction.

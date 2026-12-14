@@ -91,13 +91,14 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | config/Config.yaml | DONE | Central config, capitalized |
 | BraTS2024 Small Dataset | DONE | 200 patients extracted in `data/raw/brats2024/` |
 | Clinical_Labels.csv generated | DONE | 1,037 patients (566 GBM + 471 LGG) |
-| Radiomic_Features.csv extracted | DONE | 176 patients × 1,070 features via PyRadiomics |
+| Radiomic_Features.csv extracted | DONE | 176 BraTS scans × 1,069 features via PyRadiomics (160 with pathology labels, 33 patients) |
 | Stage 1 Segmentation Inference | VERIFIED | `brats2024_scan_paths()` & MONAI transforms verified |
-| Stage 1 Unit Tests | 5/5 PASSED | `pytest tests/test_stage1.py -v` |
-| Stage 2 Grade Prediction Model | TRAINED & SAVED | **CV AUC: 0.9166 ± 0.0528** (`Grade_XGB.pkl`) |
-| Stage 2 Live Inference Test | PASSED | 5/5 patient grade predictions correct (P(GBM) > 0.98) |
-| Stage 3 Risk Model | TRAINED & SAVED | **C-Index: 0.7094–0.7150** (`Risk_RSF.pkl`) |
-| Stage 4 Priority Rules | 11/11 PASSED | `pytest tests/test_stage5_priority_rules.py -v` |
+| Stage 1 Real Dice (38 local post-treatment patients) | MEASURED | WT 0.781, TC 0.445, ET 0.577 (mean 0.601); uncertainty vs WT Dice Spearman -0.24, p=0.14; tau 0.15 flags 35/38, needs recalibration (`reports/stage1_real_dice_uncertainty.csv`) |
+| Stage 1 Unit Tests | 3/3 PASSED | `pytest tests/test_stage1.py -v` |
+| Stage 2 Grade Prediction Model | TRAINED & SAVED | **CV AUC: 0.914 ± 0.089**, patient-grouped (`Grade_XGB.pkl`, v3.0) |
+| Stage 2 Live Inference Test | WITHDRAWN | The earlier 5/5 test used training patients |
+| Stage 3 Risk Model | TRAINED & SAVED | **C-Index: 0.7094–0.7150**, age + grade (`Risk_RSF.pkl`) |
+| Stage 4 Priority Rules | 13/13 PASSED | `pytest tests/test_stage5_priority_rules.py -v` (uncertainty = review flag, weights 35/35/30) |
 | Stage 4 Priority Score in Report | DONE | Score, Tier, Location, Reasons rendered in `report_template.md.j2` |
 | Stage 4 Brain Atlas Lookup | DONE | Dynamic `mask_to_mni_centroid()` + `lookup_atlas_region()` in pipeline |
 | Stage 5 SHAP Grade Explainability | DONE | `explain_grade_prediction()` wired in pipeline (runs when `skip_explainability=False`) |

@@ -15,34 +15,26 @@
 
 | Pipeline Stage | Metric | Result |
 |:---|:---|:---|
-| **Stage 1 — Segmentation** | Architecture | MONAI SegResNet 3D (BraTS Bundle) |
-| **Stage 1 — Segmentation** | Predictive Uncertainty (mean entropy) | `{{ "%.4f"|format(uncertainty) }}`{% if uncertainty > 0.15 %} ⚠ HIGH{% endif %} |
-| **Stage 2 — Grade Prediction** | Predicted Tumor Grade | **{{ grade }}** |
-| **Stage 2 — Grade Prediction** | P(GBM) Confidence | **{{ "%.1f"|format(gbm_probability * 100) }}%** |
-| **Stage 3 — Risk Prediction** | Prognostic Risk Score | **{{ "%.1f"|format(risk_score) }} / 100** |
-| **Stage 3 — Risk Prediction** | 1-Year Survival Probability | **{{ "%.1f"|format(survival_prob_1yr * 100) }}%** |
-| **Stage 4 — Surgical Priority** | Priority Score | **{{ "%.1f"|format(priority_score) }} / 100** |
-| **Stage 4 — Surgical Priority** | Priority Tier | **{{ priority_tier }}** |
-| **Stage 4 — Surgical Priority** | Tumor Location (Atlas) | {{ priority_location }} |
+| **Segmentation** | Architecture | MONAI SegResNet 3D (BraTS Bundle) |
+| **Grade Prediction** | Predicted Tumor Grade | **{{ grade }}** |
+| **Grade Prediction** | P(GBM) Confidence | **{{ "%.1f"|format(gbm_probability * 100) }}%** |
+| **Risk Prediction** | Prognostic Risk Score | **{{ "%.1f"|format(risk_score) }} / 100** |
+| **Risk Prediction** | 1-Year Survival Probability | **{{ "%.1f"|format(survival_prob_1yr * 100) }}%** |
+| **Surgical Priority** | Priority Score | **{{ "%.1f"|format(priority_score) }} / 100** |
+| **Surgical Priority** | Priority Tier | **{{ priority_tier }}** |
+| **Surgical Priority** | Tumor Location (Atlas) | {{ priority_location }} |
 
 ---
 
-## Stage 1 — 3D Tumor Segmentation & Feature Extraction
+## 3D Tumor Segmentation & Feature Extraction
 
 - **Architecture:** MONAI BraTS 3D SegResNet Bundle (SegResNet, dropout=0.2)
 - **Input MRI Sequences:** T1, T1ce (contrast-enhanced), T2, FLAIR (4-channel stack)
 - **Output Sub-regions:** Whole Tumor (WT), Tumor Core (TC), Enhancing Tumor (ET)
-- **Uncertainty Estimation:** Monte Carlo Dropout (20 forward passes, Shannon predictive entropy)
+- **Uncertainty Estimation:** Monte Carlo Dropout (20 passes, binary entropy inside the predicted tumour) | **Tumour uncertainty: {{ "%.3f"|format(uncertainty) }}** (above 0.15 → manual review, see Clinical Reasoning)
 - **Radiomic Feature Extraction:** PyRadiomics (~1,000+ shape, intensity & texture features)
 
-### Segmentation Uncertainty
 
-- **Mean Predictive Entropy:** `{{ "%.4f"|format(uncertainty) }}`
-{% if uncertainty > 0.15 %}
-> **⚠ HIGH UNCERTAINTY DETECTED** — Mean entropy exceeds threshold (0.15). Manual radiologist review is strongly recommended before treatment decisions.
-{% else %}
-> **✓ Segmentation confidence within acceptable bounds** (entropy < 0.15).
-{% endif %}
 
 {% if voxel_counts %}
 ### Tumor Sub-region Voxel Breakdown
@@ -56,13 +48,13 @@
 
 ---
 
-## Stage 2 — Radiomics & Grade Prediction
+## Radiomics & Grade Prediction
 
 - **Predicted Histological Grade:** **{{ grade }}**
 - **Malignancy Confidence P(GBM):** **{{ "%.1f"|format(gbm_probability * 100) }}%**
-- **Classifier:** Optimized XGBoost (n_estimators=300, depth=6, lr=0.05)
-- **Validation:** Stratified 5-Fold Cross-Validation | **AUC: 0.9166 ± 0.0528**
-- **Training Cohort:** TCGA-GBM + TCGA-LGG (1,037 patients) + BraTS radiomic features (176 patients × 1,070 features)
+- **Classifier:** XGBoost on 1,069 PyRadiomics features (200 trees, depth 3, lr 0.05, class-weighted)
+- **Validation:** Patient-grouped stratified 5-fold CV | **ROC-AUC: 0.914 ± 0.089** (33 patients, small sample)
+- **Training Cohort:** 160 BraTS 2024 post-treatment scans (33 patients) with pathology-based grade labels
 
 {% if grade == "GBM" %}
 > **Grade IV — Glioblastoma Multiforme (GBM):** Most aggressive primary brain tumor. WHO Grade IV. Median survival 14–16 months with standard treatment (surgery + TMZ + radiotherapy).
@@ -83,12 +75,12 @@
 
 ---
 
-## Stage 3 — Survival Risk Assessment
+## Survival Risk Assessment
 
 - **Prognostic Risk Score:** **{{ "%.1f"|format(risk_score) }} / 100** (0 = lowest risk, 100 = highest mortality risk)
 - **1-Year Survival Probability:** **{{ "%.1f"|format(survival_prob_1yr * 100) }}%**
-- **Model:** Random Survival Forest (RSF, n_estimators=300)
-- **Validation:** Repeated 10-Fold Cross-Validation | **C-Index: 0.7094–0.7150**
+- **Model:** Random Survival Forest (100 trees) on age and grade
+- **Validation:** 5-fold and repeated 5×5 CV | **C-Index: 0.709** (GBSA 0.715)
 - **Training Cohort:** Combined survival dataset (BraTS + TCGA + UPENN-GBM clinical survival data)
 
 {% if risk_score >= 70 %}
@@ -112,7 +104,7 @@
 
 ---
 
-## Stage 4 — Surgical Priority Score
+## Surgical Priority Score
 
 {% if priority_tier == "Urgent" %}
 > ## 🔴 URGENT — IMMEDIATE SURGICAL REVIEW REQUIRED
@@ -126,10 +118,10 @@
 |:---|:---|:---|
 | **Priority Score** | **{{ "%.1f"|format(priority_score) }} / 100** | — |
 | **Priority Tier** | **{{ priority_tier }}** | — |
-| **Tumor Location (Harvard-Oxford Atlas)** | {{ priority_location }} | 25% |
-| Grade component | {{ grade }} | 30% |
-| Survival risk component | {{ "%.1f"|format(risk_score) }}/100 | 30% |
-| Uncertainty component | {{ "%.4f"|format(uncertainty) }} | 15% |
+| **Tumor Location (Harvard-Oxford Atlas)** | {{ priority_location }} | 30% |
+| Grade component | {{ grade }} | 35% |
+| Survival risk component | {{ "%.1f"|format(risk_score) }}/100 | 35% |
+
 
 **Tier Thresholds:** Urgent (≥ 80) | Moderate (50–79) | Routine (< 50)
 
@@ -142,30 +134,6 @@
 
 ---
 
-## Stage 5 — AI Explainability
-
-### Grad-CAM Spatial Attention
-{% if gradcam_path %}
-- **Status:** Grad-CAM heatmap successfully generated.
-- **Saved to:** `{{ gradcam_path }}`
-- The heatmap highlights spatial regions of the MRI that most influenced the segmentation model's prediction for the Enhancing Tumor (ET) sub-region.
-
-> *Open the PNG file in any image viewer to inspect the spatial activation overlay.*
-{% else %}
-- **Status:** Grad-CAM not available for this run.
-  - This occurs when `pytorch-grad-cam` is not installed, or when explainability was skipped (`skip_explainability=True`).
-  - Install: `pip install grad-cam`
-{% endif %}
-
-### SHAP Summary
-{% if shap_grade or shap_risk %}
-- **Grade Model SHAP:** {{ shap_grade|length }} top features computed via TreeExplainer (XGBoost).
-- **Risk Model SHAP:** {{ shap_risk|length }} top features computed via KernelExplainer (RSF).
-- SHAP values indicate each feature's marginal contribution to the model's prediction relative to the expected baseline.
-{% else %}
-- SHAP explanations were skipped in this run (set `skip_explainability=False` to enable).
-{% endif %}
-
 ---
 
 ## System Information
@@ -174,8 +142,8 @@
 |:---|:---|
 | Pipeline Version | NeuroScan v1.0 (5-Stage Architecture) |
 | Stage 1 Model | MONAI BraTS SegResNet Bundle |
-| Stage 2 Model | XGBoost (AUC 0.9166 ± 0.0528, 5-Fold CV) |
-| Stage 3 Model | Random Survival Forest (C-Index 0.7094–0.7150) |
+| Stage 2 Model | XGBoost (ROC-AUC 0.914 ± 0.089, patient-grouped 5-fold CV) |
+| Stage 3 Model | Random Survival Forest (C-Index 0.709) |
 | Stage 4 Method | Rule-based engine (Harvard-Oxford Atlas) |
 | Stage 5 Tools | SHAP TreeExplainer + KernelExplainer + Grad-CAM |
 | Report Engine | Jinja2 (no external API calls) |

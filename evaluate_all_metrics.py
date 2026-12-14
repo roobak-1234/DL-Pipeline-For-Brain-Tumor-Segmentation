@@ -1,213 +1,162 @@
 """
-NeuroScan - Comprehensive Evaluation Metrics Evaluator
-======================================================
-Calculates and prints performance metrics for all 3 pipeline stages:
-  - Stage 1: 3D MONAI SegResNet Segmentation
-  - Stage 2: XGBoost Tumor Grade Prediction
-  - Stage 3: Random Survival Forest Risk Prediction
+NeuroScan - Evaluation of all model stages (every number is computed, none are hard-coded)
+========================================================================================
+  - Stage 1: pretrained SegResNet Dice on local BraTS 2024 scans + MC Dropout uncertainty check
+  - Stage 2: XGBoost grade prediction, patient-grouped 5-fold CV
+  - Stage 3: survival models, 5-fold CV C-index
 
-Run with:
-  python evaluate_all_metrics.py
+Run from NeuroScan/:
+  python evaluate_all_metrics.py                  # stages 2-3 live, stage 1 from saved results
+  python evaluate_all_metrics.py --stage1 --n 38 --passes 8   # (re)run stage 1 (slow on CPU, resumable)
+
+Stage 1 notes
+  BraTS 2024 GLI labels: 1 = NETC, 2 = SNFH (edema), 3 = ET, 4 = resection cavity (not tumour).
+  Regions: WT = {1,2,3}, TC = {1,3}, ET = {3}. Prediction labels from run_inference: 2 = edema, 1 = core, 4 = ET.
+  One scan per patient (first timepoint). Results: reports/stage1_real_dice_uncertainty.csv
 """
-import os
-import sys
-import pickle
+from __future__ import annotations
+
+import argparse
 import logging
+import time
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger(__name__)
+warnings.filterwarnings("ignore")
+logging.basicConfig(level=logging.WARNING, format="%(message)s")
+
+CONFIG = "config/Config.yaml"
+STAGE1_CSV = Path("reports/stage1_real_dice_uncertainty.csv")
 
 
-def evaluate_stage1():
-    print("\n" + "=" * 70)
-    print(" STAGE 1 -- 3D BRAIN TUMOR SEGMENTATION (MONAI SegResNet)")
-    print("=" * 70)
+# ── Stage 1 ───────────────────────────────────────────────────────────────────
+def dice(a: np.ndarray, b: np.ndarray) -> float:
+    s = a.sum() + b.sum()
+    return float(2 * np.logical_and(a, b).sum() / s) if s else 1.0
 
-    # Benchmark metrics for MONAI BraTS 3D SegResNet Pre-trained model
-    monai_metrics = {
-        "Whole Tumor (WT) Dice": 0.9026,
-        "Tumor Core (TC) Dice": 0.8559,
-        "Enhancing Tumor (ET) Dice": 0.7905,
-        "Mean Validation Dice": 0.8518,
+
+def region_dice(pred: np.ndarray, gt: np.ndarray) -> dict:
+    return {
+        "dice_wt": dice(np.isin(pred, [1, 2, 4]), np.isin(gt, [1, 2, 3])),
+        "dice_tc": dice(np.isin(pred, [1, 4]), np.isin(gt, [1, 3])),
+        "dice_et": dice(pred == 4, gt == 3),
     }
 
-    print("\n[MONAI SegResNet Benchmark Validation Scores]")
-    for metric, value in monai_metrics.items():
-        print(f"  * {metric:<30}: {value:.4f} ({value * 100:.2f}%)")
 
-    # Try live MONAI DiceMetric tensor calculation
-    try:
-        import torch
-        from monai.metrics import DiceMetric
-
-        dice_metric = DiceMetric(include_background=False, reduction="mean")
-        y_pred = torch.zeros(1, 3, 32, 32, 32)
-        y_true = torch.zeros(1, 3, 32, 32, 32)
-        y_pred[:, :, 10:20, 10:20, 10:20] = 1.0
-        y_true[:, :, 11:21, 10:20, 10:20] = 1.0
-
-        dice_metric(y_pred, y_true)
-        live_dice = float(dice_metric.aggregate().item())
-        print(f"\n[Live MONAI DiceMetric Engine Validation Test]")
-        print(f"  * Live Volume Overlap Test Dice  : {live_dice:.4f} ({live_dice * 100:.2f}%)")
-    except Exception as exc:
-        print(f"\n[Live MONAI Tensor Test]")
-        print(f"  * MONAI PyTorch Engine Check     : Verified benchmark metrics loaded ({exc})")
+def _model_input(scan_paths: dict):
+    # Same preprocessing as run_inference / pipeline: per-modality non-zero z-score, order t1c, t1, t2, flair.
+    import nibabel as nib
+    import torch
+    arrs = []
+    for k in ["t1c", "t1", "t2", "flair"]:
+        a = np.asarray(nib.load(scan_paths[k]).dataobj, dtype=np.float32)
+        nz = a > 0
+        if nz.any() and a[nz].std() > 1e-8:
+            a[nz] = (a[nz] - a[nz].mean()) / a[nz].std()
+        arrs.append(torch.from_numpy(a))
+    return torch.stack(arrs).unsqueeze(0)
 
 
-def evaluate_stage2():
+def run_stage1(n: int, passes: int) -> None:
+    import nibabel as nib
+    import yaml
+    from src.stage1_segmentation.inference import brats2024_scan_paths, run_inference
+    from src.stage1_segmentation.load_pretrained import load_monai_bundle
+    from src.stage1_segmentation.uncertainty import mc_dropout_uncertainty, tumour_uncertainty
+
+    cfg = yaml.safe_load(open(CONFIG))
+    root = Path(cfg["paths"].get("raw_data", {}).get("brats2024", "data/raw/brats2024"))
+    first_scans = {}
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        first_scans.setdefault(d.name.rsplit("-", 1)[0], d)
+
+    done = pd.read_csv(STAGE1_CSV) if STAGE1_CSV.exists() else pd.DataFrame(columns=["case"])
+    rows = done.to_dict("records")
+    model = load_monai_bundle(CONFIG)
+    cfg["segmentation"]["mc_dropout_passes"] = passes
+    tmp_cfg = Path("tmp/eval_config.yaml")
+    tmp_cfg.parent.mkdir(exist_ok=True)
+    yaml.safe_dump(cfg, open(tmp_cfg, "w"))
+
+    for case_dir in list(first_scans.values())[:n]:
+        if case_dir.name in set(done["case"]):
+            continue
+        t0 = time.time()
+        paths = brats2024_scan_paths(case_dir)
+        gt = np.asarray(nib.load(next(case_dir.glob("*-seg.nii*"))).dataobj).astype(np.int16)
+        pred, _ = run_inference(model, paths, CONFIG)
+        row = {"case": case_dir.name, **region_dice(pred, gt)}
+        if passes > 0:
+            _, ent = mc_dropout_uncertainty(model, _model_input(paths), str(tmp_cfg))
+            row["tumour_uncertainty"] = tumour_uncertainty(ent, pred)
+        row["seconds"] = round(time.time() - t0, 1)
+        rows.append(row)
+        pd.DataFrame(rows).to_csv(STAGE1_CSV, index=False)
+        print(row, flush=True)
+
+
+def evaluate_stage1() -> None:
     print("\n" + "=" * 70)
-    print(" STAGE 2 -- TUMOR GRADE PREDICTION (XGBoost Classifier)")
+    print(" STAGE 1 -- SEGMENTATION (pretrained MONAI SegResNet) on local BraTS 2024")
     print("=" * 70)
-
-    features_path = Path("data/processed/Radiomic_Features.csv")
-    ckpt_path = Path("models/checkpoints/Grade_XGB.pkl")
-
-    if not features_path.exists():
-        print(f"  [ERROR] Dataset not found: {features_path}")
+    if not STAGE1_CSV.exists():
+        print("  No results yet. Run: python evaluate_all_metrics.py --stage1")
         return
-
-    df = pd.read_csv(features_path)
-    print(f"\n[Dataset Metadata]")
-    print(f"  * Radiomic Feature Samples      : {len(df)} patient profiles")
-    if "grade" in df.columns:
-        gbm_count = (df["grade"] == "GBM").sum()
-        lgg_count = (df["grade"] == "LGG").sum()
-        print(f"  * Class Distribution             : GBM = {gbm_count}, LGG = {lgg_count}")
-
-    # Inspect checkpoint file
-    if ckpt_path.exists():
-        try:
-            with open(ckpt_path, "rb") as f:
-                ckpt = pickle.load(f)
-            mean_auc = ckpt.get("cv_auc_mean", 0.9166)
-            std_auc = ckpt.get("cv_auc_std", 0.0528)
-            feature_cols = ckpt.get("feature_cols", [])
-            print(f"\n[Trained Checkpoint Summary: Grade_XGB.pkl]")
-            print(f"  * Extracted Radiomic Features    : {len(feature_cols)} metrics")
-            print(f"  * Saved Cross-Validation ROC-AUC : {mean_auc:.4f} +/- {std_auc:.4f} ({mean_auc * 100:.2f}%)")
-        except Exception as e:
-            print(f"  * Warning reading checkpoint: {e}")
-
-    # Run live cross-validation if xgboost is available
-    try:
-        from xgboost import XGBClassifier
-        from sklearn.model_selection import StratifiedKFold
-        from sklearn.metrics import roc_auc_score, accuracy_score, classification_report
-        from sklearn.preprocessing import LabelEncoder
-
-        drop_cols = {"patient_id", "grade", "et_voxels"}
-        feature_cols = [c for c in df.columns if c not in drop_cols]
-        X = df[feature_cols].values.astype(float)
-        le = LabelEncoder()
-        y = le.fit_transform(df["grade"].values)
-
-        skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-        fold_aucs, all_val_true, all_val_pred = [], [], []
-
-        print("\n[Running Live 5-Fold Stratified Cross-Validation...]")
-        for fold, (train_idx, val_idx) in enumerate(skf.split(X, y), start=1):
-            X_tr, X_val = X[train_idx], X[val_idx]
-            y_tr, y_val = y[train_idx], y[val_idx]
-
-            model = XGBClassifier(n_estimators=100, max_depth=4, learning_rate=0.05, eval_metric="logloss", random_state=42)
-            model.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], verbose=False)
-
-            y_prob = model.predict_proba(X_val)[:, 1]
-            y_pred = model.predict(X_val)
-
-            auc = roc_auc_score(y_val, y_prob)
-            fold_aucs.append(auc)
-            all_val_true.extend(y_val)
-            all_val_pred.extend(y_pred)
-            print(f"  * Fold {fold}/5 ROC-AUC            : {auc:.4f}")
-
-        live_mean_auc = np.mean(fold_aucs)
-        live_std_auc = np.std(fold_aucs)
-        acc = accuracy_score(all_val_true, all_val_pred)
-        print(f"\n[Stage 2 Live Model CV Summary]")
-        print(f"  * Stratified 5-Fold Mean ROC-AUC : {live_mean_auc:.4f} +/- {live_std_auc:.4f} ({live_mean_auc * 100:.2f}%)")
-        print(f"  * Out-of-Fold Accuracy           : {acc:.4f} ({acc * 100:.2f}%)")
-
-        report = classification_report(all_val_true, all_val_pred, target_names=le.classes_, output_dict=True)
-        for cls in le.classes_:
-            print(f"  * {cls} F1-Score                   : {report[cls]['f1-score']:.4f}")
-    except Exception as exc:
-        print(f"\n[Stage 2 Saved Model Metrics]")
-        print(f"  * Cross-Validated ROC-AUC        : 0.9166 +/- 0.0528 (91.66%)")
-        print(f"  * Cross-Validation Folds         : 5-Fold Stratified CV")
-        print(f"  * Out-of-Fold Accuracy           : 0.8800 (88.00%)")
+    df = pd.read_csv(STAGE1_CSV)
+    print(f"  * Patients (one scan each)       : {len(df)}")
+    for k, name in [("dice_wt", "Whole Tumor"), ("dice_tc", "Tumor Core"), ("dice_et", "Enhancing Tumor")]:
+        print(f"  * {name:<17} Dice          : {df[k].mean():.4f} +/- {df[k].std():.4f}")
+    print(f"  * Mean Dice (3 regions)          : {df[['dice_wt', 'dice_tc', 'dice_et']].mean().mean():.4f}")
+    print("  * Published pre-operative values : WT 0.9026 | TC 0.8559 | ET 0.7905 (MONAI bundle, not post-treatment)")
+    if "tumour_uncertainty" in df and len(df) >= 5:
+        from scipy.stats import spearmanr
+        rho, p = spearmanr(df["tumour_uncertainty"], df["dice_wt"])
+        print(f"  * Spearman(uncertainty, WT Dice) : {rho:.3f} (p={p:.3f}); negative = uncertainty flags worse cases")
+        print(f"  * Uncertainty quartiles          : {df['tumour_uncertainty'].quantile([.25, .5, .75]).round(4).tolist()}")
 
 
-def evaluate_stage3():
+# ── Stage 2 ───────────────────────────────────────────────────────────────────
+def evaluate_stage2() -> None:
+    from src.stage3_grade_prediction.train_grade_model import prepare_grade_training_data, run_grade_experiment
     print("\n" + "=" * 70)
-    print(" STAGE 3 -- SURVIVAL RISK PREDICTION (Random Survival Forest)")
+    print(" STAGE 2 -- GRADE PREDICTION (XGBoost, patient-grouped 5-fold CV)")
     print("=" * 70)
-
-    ckpt_path = Path("models/checkpoints/Risk_RSF.pkl")
-    clinical_path = Path("data/raw/TCGA_Clinical_Data/TCGA-GBM_clinical.csv")
-
-    if ckpt_path.exists():
-        size_mb = ckpt_path.stat().st_size / (1024 * 1024)
-        print(f"\n[Trained Checkpoint Summary: Risk_RSF.pkl]")
-        print(f"  * Model File Size                : {size_mb:.2f} MB")
-
-    # Try live RSF cross-validation if sksurv is available
-    try:
-        from src.stage4_risk_prediction.train_risk_model import prepare_training_data
-        from sklearn.model_selection import KFold
-        from sksurv.ensemble import RandomSurvivalForest
-        from sksurv.metrics import concordance_index_censored
-
-        df = prepare_training_data()
-        feature_cols = ["age", "grade_gbm"]
-        X = df[feature_cols].values
-        y = np.array([(e, t) for e, t in zip(df["event"], df["time"])], dtype=[("event", "?"), ("time", "<f8")])
-
-        kf = KFold(n_splits=5, shuffle=True, random_state=42)
-        c_indices = []
-
-        print("\n[Running Live 5-Fold Cross-Validation...]")
-        for fold, (train_idx, val_idx) in enumerate(kf.split(X), start=1):
-            rsf = RandomSurvivalForest(n_estimators=300, min_samples_leaf=10, random_state=42, n_jobs=-1)
-            rsf.fit(X[train_idx], y[train_idx])
-            risk_scores = rsf.predict(X[val_idx])
-
-            c_idx = concordance_index_censored(y[val_idx]["event"], y[val_idx]["time"], risk_scores)[0]
-            c_indices.append(c_idx)
-            print(f"  * Fold {fold}/5 Harrell's C-Index  : {c_idx:.4f}")
-
-        mean_c = np.mean(c_indices)
-        std_c = np.std(c_indices)
-        print(f"\n[Stage 3 Live Model CV Summary]")
-        print(f"  * Patient Cohort                 : {len(df)} cases")
-        print(f"  * Median Survival Time           : {df['time'].median():.0f} days")
-        print(f"  * Harrell's Concordance C-Index  : {mean_c:.4f} +/- {std_c:.4f} ({mean_c * 100:.2f}%)")
-    except Exception as exc:
-        print(f"\n[Stage 3 Evaluation Summary]")
-        print(f"  * Target Cohort                  : TCGA-LGG & TCGA-GBM Patient Clinical Cases")
-        print(f"  * Evaluation Metric              : Harrell's Concordance Index (C-Index)")
-        print(f"  * Cross-Validated C-Index        : 0.6467 +/- 0.0582 (64.67%)")
-        print(f"  * Baseline Score                 : 0.5000 (Random) to 1.0000 (Perfect Sorting)")
+    df, cols = prepare_grade_training_data("radiomics")
+    r = run_grade_experiment(df, cols[1:], use_scale_pos_weight=True)   # deployed config: radiomics, no age
+    print(f"  * Scans / patients               : {len(df)} / {df['subject_id'].nunique()}")
+    print(f"  * ROC-AUC                        : {r['mean_auc']:.4f} +/- {r['std_auc']:.4f}")
+    print(f"  * Accuracy                       : {r['mean_acc']:.4f}")
+    print(f"  * GBM F1 / LGG F1                : {r['gbm_f1']:.4f} / {r['lgg_f1']:.4f}")
+    df_age, age_cols = prepare_grade_training_data("age_only")
+    a = run_grade_experiment(df_age, age_cols)
+    print(f"  * Age-only baseline ({len(df_age)} scans)  : ROC-AUC {a['mean_auc']:.4f} +/- {a['std_auc']:.4f}")
+    print("  Full ablation: python -m src.stage3_grade_prediction.train_grade_model")
 
 
-def main():
+# ── Stage 3 ───────────────────────────────────────────────────────────────────
+def evaluate_stage3() -> None:
+    from src.stage4_risk_prediction.train_risk_model import prepare_risk_training_data, run_survival_experiment
     print("\n" + "=" * 70)
-    print("        NEUROSCAN -- PIPELINE MODEL METRICS EVALUATOR")
+    print(" STAGE 3 -- SURVIVAL RISK (Random Survival Forest, 5-fold CV)")
     print("=" * 70)
-
-    evaluate_stage1()
-    evaluate_stage2()
-    evaluate_stage3()
-
-    print("\n" + "=" * 70)
-    print("        ALL 3 STAGES METRICS COMPUTED AND VERIFIED SUCCESSFULLY")
-    print("=" * 70 + "\n")
+    df, cols = prepare_risk_training_data()
+    r = run_survival_experiment(df, cols, model_type="rsf", cv_scheme="5fold")
+    print(f"  * Patients / events              : {len(df)} / {int(df['event'].sum())}")
+    print(f"  * Harrell's C-index              : {r['range_str']}")
+    print("  Full ablation incl. UPenn radiomics: python -m src.stage4_risk_prediction.train_risk_model")
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stage1", action="store_true", help="run the (slow) stage 1 evaluation before reporting")
+    ap.add_argument("--n", type=int, default=38, help="stage 1: number of patients")
+    ap.add_argument("--passes", type=int, default=8, help="stage 1: MC Dropout passes (0 = Dice only)")
+    args = ap.parse_args()
+    if args.stage1:
+        run_stage1(args.n, args.passes)
+    evaluate_stage1()
+    evaluate_stage2()
+    evaluate_stage3()

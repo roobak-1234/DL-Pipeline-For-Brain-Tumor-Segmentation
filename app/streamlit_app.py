@@ -5,8 +5,8 @@ Web application interface for the NeuroScan brain tumor analysis pipeline.
 
 Features:
   - Upload 4 MRI modalities (.nii / .nii.gz)
-  - Configure patient age and explainability toggle
-  - Run the full 5-stage pipeline
+  - Configure patient age
+  - Run the full 5-stage pipeline with SHAP + Grad-CAM always enabled
   - View segmentation voxel stats chart
   - Download clinical report (.md) and 3D mask (.nii.gz)
   - View Grad-CAM heatmap inline
@@ -95,15 +95,8 @@ with st.sidebar:
         help="Used by the survival risk model (Stage 3).",
     )
     st.divider()
-    enable_explainability = st.checkbox(
-        "Enable Explainability (SHAP + Grad-CAM)",
-        value=False,
-        help="Adds ~60–90s on CPU. Runs SHAP TreeExplainer (grade), "
-             "SHAP KernelExplainer (risk), and Grad-CAM heatmap.",
-    )
-    st.divider()
     st.caption("**NeuroScan v1.0** | 5-Stage Pipeline")
-    st.caption("Models: XGBoost (AUC 0.92) | RSF (C-Index 0.71)")
+    st.caption("Models: XGBoost (AUC 0.91, 33 patients) | RSF (C-Index 0.71)")
     st.caption("Training: TCGA + BraTS 2024 datasets")
 
 # ── File Upload ───────────────────────────────────────────────────────────────
@@ -194,7 +187,7 @@ if run_btn:
             patient_age=float(patient_age),
             config_path=CONFIG_PATH,
             output_dir="reports",
-            skip_explainability=not enable_explainability,
+            skip_explainability=False,
         )
         progress_bar.progress(1.0, text="✅ Pipeline complete!")
 
@@ -275,10 +268,10 @@ if run_btn:
                 "prediction for the Enhancing Tumor (ET) sub-region."
             )
             st.image(str(gradcam_pngs[-1]), use_container_width=True)
-        elif enable_explainability:
+        else:
             st.info(
-                "Grad-CAM was enabled but could not be generated for this model configuration. "
-                "Install `pip install grad-cam` if not already installed.",
+                "Grad-CAM could not be generated for this model configuration. "
+                "Check pipeline logs for details.",
                 icon="ℹ️",
             )
 

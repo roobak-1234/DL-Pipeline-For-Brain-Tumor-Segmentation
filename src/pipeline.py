@@ -54,7 +54,7 @@ def run_pipeline(
     patient_age: float = 55.0,
     config_path: str = "config/config.yaml",
     output_dir: str = "reports",
-    skip_explainability: bool = True,
+    skip_explainability: bool = False,
 ) -> Path:
     """
     Run the optimized NeuroScan pipeline for one patient across all 5 stages.
@@ -66,8 +66,10 @@ def run_pipeline(
     patient_age         : float  (years, default 55.0)
     config_path         : str
     output_dir          : str   where to save the clinical report
-    skip_explainability : bool  if True, skip SHAP + Grad-CAM (faster; for Streamlit default)
-                                if False, run SHAP TreeExplainer + KernelExplainer + Grad-CAM
+    skip_explainability : bool  if True, skip SHAP + Grad-CAM.
+                                Defaults to False — SHAP TreeExplainer + KernelExplainer
+                                + Grad-CAM are always enabled. Each sub-step handles
+                                failures gracefully and returns None / {} on error.
 
     Returns
     -------
@@ -127,8 +129,9 @@ def run_pipeline(
         gc.collect()
 
         logger.info("[Stage 1] Running MC Dropout uncertainty estimation...")
+        from src.stage1_segmentation.uncertainty import tumour_uncertainty
         _, entropy_map = mc_dropout_uncertainty(model, image_tensor, config_path)
-        uncertainty = float(np.mean(entropy_map))
+        uncertainty = tumour_uncertainty(entropy_map, mask)
         logger.info("[Stage 1] MC Dropout uncertainty: %.4f", uncertainty)
         del image_tensor, entropy_map
         gc.collect()
@@ -168,7 +171,6 @@ def run_pipeline(
 
     if features is None:
         logger.info("[Stage 1] Extracting radiomic features from tumor mask...")
-        from src.stage2_feature_extraction.extract_radiomics import extract_features_lightweight
 
         mask_binary = (mask > 0).astype(np.uint8)
         if np.count_nonzero(mask_binary) == 0:
@@ -182,12 +184,16 @@ def run_pipeline(
             del mask_img
             gc.collect()
             try:
-                features = extract_features_lightweight(
+                # Full extractor (LoG + wavelet): the grade model is trained on those features.
+                from src.stage2_feature_extraction.extract_radiomics import extract_features
+                features = extract_features(
                     image_path=scan_paths[t1c_key],
                     mask_path=mask_tmp_path,
                     patient_id=patient_id,
                     config_path=config_path,
+                    save_csv=False,
                 )
+                features.pop("patient_id", None)
             finally:
                 try:
                     if os.path.exists(str(mask_tmp_path)):
@@ -197,6 +203,7 @@ def run_pipeline(
 
     # ── Stage 2 — Grade Prediction ───────────────────────────────────────────
     from src.stage3_grade_prediction.predict_grade import predict_grade
+    features = {**features, "age": patient_age}  # the grade model was trained with age as a feature
     grade, gbm_prob = predict_grade(features, config_path)
     logger.info("[Stage 2] Grade=%s | P(GBM)=%.3f", grade, gbm_prob)
 
@@ -249,14 +256,20 @@ def run_pipeline(
             logger.warning("[Stage 5] SHAP grade failed: %s — continuing.", shap_err)
 
         # SHAP Risk — KernelExplainer (~30s on CPU)
+        # The risk model was trained on BOTH radiomics + clinical features (age, grade_gbm).
+        # Must augment the features dict with those clinical vars before calling SHAP.
         logger.info("[Stage 5] Running SHAP risk explainability...")
         try:
             from src.stage6_explainability.shap_explain import explain_risk_prediction
-            shap_risk = explain_risk_prediction(features=features, config_path=config_path, top_n=10)
+            shap_risk_features = dict(features)
+            shap_risk_features["age"] = float(patient_age)
+            shap_risk_features["grade_gbm"] = 1.0 if str(grade).upper() == "GBM" else 0.0
+            shap_risk = explain_risk_prediction(features=shap_risk_features, config_path=config_path, top_n=10)
             if shap_risk:
                 logger.info("[Stage 5] SHAP risk: top feature = %s", next(iter(shap_risk)))
         except Exception as shap_risk_err:
             logger.warning("[Stage 5] SHAP risk failed: %s — continuing.", shap_risk_err)
+
 
         # Grad-CAM — saves PNG to reports/gradcam/
         logger.info("[Stage 5] Running Grad-CAM explainability...")

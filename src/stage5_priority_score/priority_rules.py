@@ -3,11 +3,11 @@ Stage 5 — Rule-Based Surgery Priority Scoring
 ===============================================
 Pure Python logic. No ML. No external API.
 
-Computes a 0-100 priority score from four inputs:
+Computes a 0-100 priority score from three inputs:
   1. Tumor grade (LGG / GBM)
   2. Risk score (float, higher = worse)
   3. Tumor location (brain region name)
-  4. Uncertainty (mean predictive entropy from Stage 1)
+Segmentation uncertainty (Stage 1 MC Dropout) sets a separate needs_review flag.
 
 Then maps score → priority tier: Urgent / Moderate / Routine.
 """
@@ -31,6 +31,7 @@ class PriorityResult:
     location: str = ""
     risk_score: float = 0.0
     uncertainty: float = 0.0
+    needs_review: bool = False         # True when segmentation uncertainty is above threshold
 
 
 def _load_config(config_path: str = "config/config.yaml") -> dict:
@@ -68,7 +69,7 @@ def compute_priority_score(
     reasons: list[str] = []
     score = 0.0
 
-    # ── Grade component (0–30) ────────────────────────────────
+    # ── Grade component (0–35) ────────────────────────────────
     if grade.upper() == "GBM":
         grade_score = weights["grade"]         # full 30 pts
         reasons.append("Grade IV (GBM) — highest malignancy class")
@@ -77,7 +78,7 @@ def compute_priority_score(
         reasons.append("Grade II/III (LGG) — lower malignancy class")
     score += grade_score
 
-    # ── Risk component (0–30) — risk_score normalised to [0,1] ─
+    # ── Risk component (0–35) — risk_score normalised to [0,1] ─
     # Supports both 0–100 standardized risk score and legacy 0–5 scale
     if risk_score > 5.0:
         risk_normalised = min(max(risk_score / 100.0, 0.0), 1.0)
@@ -86,11 +87,11 @@ def compute_priority_score(
     risk_component = weights["risk"] * risk_normalised
     score += risk_component
     if risk_score > 5.0:
-        reasons.append(f"Survival risk score: {risk_score:.1f}/100 → component {risk_component:.1f}/30")
+        reasons.append(f"Survival risk score: {risk_score:.1f}/100 → component {risk_component:.1f}/{weights['risk']}")
     else:
-        reasons.append(f"Survival risk score: {risk_score:.2f} → component {risk_component:.1f}/30")
+        reasons.append(f"Survival risk score: {risk_score:.2f} → component {risk_component:.1f}/{weights['risk']}")
 
-    # ── Location component (0–25) ─────────────────────────────
+    # ── Location component (0–30) ─────────────────────────────
     if location in critical_regions:
         location_score = weights["location"]
         reasons.append(f"Tumor in critical region: '{location}'")
@@ -99,15 +100,13 @@ def compute_priority_score(
         reasons.append(f"Tumor region: '{location}' (non-critical)")
     score += location_score
 
-    # ── Uncertainty component (0–15) ──────────────────────────
-    # Clamp entropy to [0, 1]; high uncertainty → higher urgency
-    uncertainty_normalised = min(uncertainty / 1.0, 1.0)
-    uncertainty_score = weights["uncertainty"] * uncertainty_normalised
-    score += uncertainty_score
-    if uncertainty > cfg["segmentation"]["uncertainty_threshold"]:
+    # ── Uncertainty → review flag (not part of the score) ─────
+    # Model uncertainty says how far to trust the segmentation, not how urgent the patient is.
+    needs_review = uncertainty > cfg["segmentation"]["uncertainty_threshold"]
+    if needs_review:
         reasons.append(
-            f"High segmentation uncertainty (entropy={uncertainty:.3f}) — "
-            "manual review recommended"
+            f"High segmentation uncertainty (tumour entropy={uncertainty:.3f}) — "
+            "manual review recommended before acting on this score"
         )
 
     score = round(score, 2)
@@ -142,4 +141,5 @@ def compute_priority_score(
         location=location,
         risk_score=risk_score,
         uncertainty=uncertainty,
+        needs_review=needs_review,
     )

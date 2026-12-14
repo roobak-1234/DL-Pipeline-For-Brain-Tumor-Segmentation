@@ -1,0 +1,11 @@
+Survival Configuration,Harrell's C-Index (Mean),Score Range (Min – Max),Full Range Metric Output
+1. RSF Baseline (5-Fold CV),0.7094,0.6690 – 0.7509,0.7094 (range 0.6690 – 0.7509)
+2. RSF (10-Fold CV),0.7069,0.6637 – 0.7577,0.7069 (range 0.6637 – 0.7577)
+3. RSF (Repeated 5x5 CV - 25 Runs),0.7085,0.6690 – 0.7509,0.7085 (range 0.6690 – 0.7509)
+4. RSF + Univariate Cox Feature Selection,0.7079,0.6654 – 0.7488,0.7079 (range 0.6654 – 0.7488)
+5. Gradient Boosting Survival Analysis (5-Fold),0.7135,0.6791 – 0.7525,0.7135 (range 0.6791 – 0.7525)
+6. Gradient Boosting Survival Analysis (Repeated 5x5),0.7150,0.6791 – 0.7525,0.7150 (range 0.6791 – 0.7525)
+U1. UPenn: RSF age only,0.6227,0.5702 – 0.6537,0.6227 (range 0.5702 – 0.6537) | n=611
+U2. UPenn: RSF age + top-20 radiomics (in-fold selection),0.6072,0.5562 – 0.6673,0.6072 (range 0.5562 – 0.6673) | n=611
+U3. UPenn: GBSA age only,0.6223,0.5653 – 0.6547,0.6223 (range 0.5653 – 0.6547) | n=611
+U4. UPenn: GBSA age + top-20 radiomics (in-fold selection),0.6273,0.5882 – 0.6740,0.6273 (range 0.5882 – 0.6740) | n=611

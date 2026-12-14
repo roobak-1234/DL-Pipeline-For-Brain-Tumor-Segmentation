@@ -178,6 +178,53 @@ def run_survival_experiment(
     }
 
 
+def prepare_upenn_radiomics_data() -> tuple[pd.DataFrame, list[str]]:
+    """
+    UPenn-GBM survival cohort + CaPTk radiomics from structural MRI (FLAIR, T1, T1-Gd, T2 — the
+    sequences the app receives). DTI/perfusion features are excluded: the app cannot compute them.
+    Only feature columns with no missing values are kept.
+    """
+    processed_dir = Path("data/processed")
+    df = pd.read_csv(processed_dir / "combined_survival_dataset.csv")
+    df = df[df["dataset_source"] == "UPENN_GBM"].copy()
+    df["time"] = pd.to_numeric(df["survival_days"], errors="coerce")
+    df["event"] = df["event"].astype(bool)
+    df["age"] = pd.to_numeric(df["age"], errors="coerce")
+    df = df.dropna(subset=["time", "age"])
+    df = df[df["time"] > 0]
+    df["grade_gbm"] = 1
+
+    rad = pd.read_csv(processed_dir / "upenn_gbm_radiomics.csv")
+    rad_cols = [c for c in rad.columns if len(c.split("_")) > 1 and c.split("_")[1] in ("FLAIR", "T1GD", "T1", "T2")]
+    rad[rad_cols] = rad[rad_cols].apply(pd.to_numeric, errors="coerce")
+    rad_cols = [c for c in rad_cols if rad[c].notna().all() and rad[c].nunique() > 1]
+    df = df.merge(rad[["patient_id"] + rad_cols], on="patient_id", how="inner").reset_index(drop=True)
+    logger.info("UPenn radiomics survival set: %d patients, %d events, %d features",
+                len(df), int(df["event"].sum()), len(rad_cols))
+    return df, ["age", "grade_gbm"] + rad_cols
+
+
+def run_upenn_radiomics_ablation() -> list[dict]:
+    """Does adding image features beat age alone? Same patients, same folds."""
+    df, cols = prepare_upenn_radiomics_data()
+    rows = []
+    for name, feats, model_type, cox in [
+        ("U1. UPenn: RSF age only", ["age", "grade_gbm"], "rsf", False),
+        ("U2. UPenn: RSF age + top-20 radiomics (in-fold selection)", cols, "rsf", True),
+        ("U3. UPenn: GBSA age only", ["age", "grade_gbm"], "gbsa", False),
+        ("U4. UPenn: GBSA age + top-20 radiomics (in-fold selection)", cols, "gbsa", True),
+    ]:
+        res = run_survival_experiment(df=df, feature_cols=feats, model_type=model_type, cv_scheme="repeated5x5",
+                                      use_cox_selection=cox, top_n_features=20)
+        rows.append({
+            "Survival Configuration": name,
+            "Harrell's C-Index (Mean)": f"{res['mean_c']:.4f}",
+            "Score Range (Min – Max)": f"{res['min_c']:.4f} – {res['max_c']:.4f}",
+            "Full Range Metric Output": res["range_str"] + f" | n={len(df)}",
+        })
+    return rows
+
+
 def train_and_evaluate_all_stage3_configs(config_path: str = "config/Config.yaml") -> pd.DataFrame:
     """
     Execute complete Part A evaluation suite for Stage 3 survival models.
@@ -210,7 +257,9 @@ def train_and_evaluate_all_stage3_configs(config_path: str = "config/Config.yaml
             "Full Range Metric Output": res["range_str"],
         })
 
-    summary_df = pd.DataFrame(results)
+    summary_df = pd.DataFrame(results + run_upenn_radiomics_ablation())
+    Path("reports").mkdir(exist_ok=True)
+    summary_df.to_csv(Path("reports") / "stage3_survival_ablation.csv", index=False)
 
     print("\n" + "=" * 80)
     print("      STAGE 3 (SURVIVAL RISK) PART A ABLATION EVALUATION SUMMARY")

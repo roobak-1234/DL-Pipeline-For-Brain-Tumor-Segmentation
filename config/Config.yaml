@@ -31,11 +31,11 @@ segmentation:
   model_name: "brats_mri_segmentation"   # MONAI bundle name
   device: "auto"                         # auto (checks GPU first, defaults to cpu)
   mc_dropout_passes: 20                  # number of forward passes for uncertainty
-  uncertainty_threshold: 0.15            # flag scans above this mean entropy
+  uncertainty_threshold: 0.15            # mean entropy inside the tumour above this -> manual review flag; flags 35/38 local post-treatment cases, recalibrate
 
 # ── Stage 2 — Radiomics ──────────────────────────────────────
 radiomics:
-  params_file: config/pyradiomics_params.yaml
+  params_file: config/PyRadiomics_Params.yaml
   label_value: 1   # voxel label for tumor region in segmentation mask
 
 # ── Stage 3 — Grade Prediction ───────────────────────────────
@@ -74,10 +74,9 @@ priority_score:
     - "Thalamus"
     - "Hippocampus"
   weights:
-    grade:       30
-    risk:        30
-    location:    25
-    uncertainty: 15
+    grade:       35
+    risk:        35
+    location:    30   # uncertainty is a review flag, not a score component
 
 # ── Stage 6 — Explainability ─────────────────────────────────
 explainability:

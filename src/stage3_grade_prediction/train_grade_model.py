@@ -3,13 +3,14 @@ Stage 2 — Grade Prediction Training & Ablation Suite
 =====================================================
 Trains and evaluates XGBoost and Logistic Regression classifiers for tumor grade prediction (LGG vs GBM).
 
-Implements:
-1. Dynamic scale_pos_weight = count(GBM) / count(LGG) (or vice versa per fold)
-2. SMOTE oversampling (applied strictly inside training folds)
-3. Feature Selection (Top 35-50 features selected by LASSO / XGBoost feature importances)
-4. Threshold Tuning (Precision-Recall optimization for LGG F1-score)
-5. Side-by-side Logistic Regression comparison model (class_weight='balanced')
-6. Ablation experiment summary table comparing all configurations.
+Evaluation rules (to avoid optimistic results):
+- Only scans with REAL radiomic features are used for radiomics models (no median-filled rows).
+- Labels come from pathology metadata; 'BraTS_Extracted' rows (labelled from the mask's ET volume) are excluded,
+  because that label is derived from the same mask the features come from.
+- Folds are grouped by patient (StratifiedGroupKFold): all timepoints of one patient stay in the same fold.
+- Feature selection, SMOTE and threshold tuning use the training fold only (threshold via inner grouped CV).
+- The checkpoint saved is the exact configuration that was cross-validated (radiomics only, which the
+  full extractor (config/PyRadiomics_Params.yaml) reproduces at inference time).
 """
 from __future__ import annotations
 
@@ -18,14 +19,14 @@ import os
 import pickle
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple, Any
+from typing import Any, Dict
 
 import numpy as np
 import pandas as pd
 import yaml
-from sklearn.linear_model import LogisticRegression, LassoCV
-from sklearn.metrics import accuracy_score, classification_report, precision_recall_curve, roc_auc_score, f1_score
-from sklearn.model_selection import StratifiedKFold
+from sklearn.linear_model import LassoCV, LogisticRegression
+from sklearn.metrics import accuracy_score, classification_report, precision_recall_curve, roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from xgboost import XGBClassifier
 
@@ -38,6 +39,9 @@ except ImportError:
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
 
+NON_FEATURE_COLS = {"patient_id", "grade", "dataset_source", "sex", "vital_status", "event", "survival_days",
+                    "days_to_death", "days_to_last_followup", "primary_diagnosis", "tumor_grade", "et_voxels", "subject_id"}
+
 
 def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not os.path.exists(config_path):
@@ -46,63 +50,71 @@ def _load_config(config_path: str = "config/Config.yaml") -> dict:
         return yaml.safe_load(f)
 
 
-def prepare_grade_training_data(dataset_mode: str = "expanded") -> tuple[pd.DataFrame, list[str]]:
+def _subject_id(patient_id: str) -> str:
+    # BraTS-GLI-02062-101 -> BraTS-GLI-02062 (the last block is the scan timepoint)
+    return patient_id.rsplit("-", 1)[0] if patient_id.startswith("BraTS-") else patient_id
+
+
+def prepare_grade_training_data(dataset_mode: str = "radiomics") -> tuple[pd.DataFrame, list[str]]:
     """
-    Build clean training dataset from combined_grade_dataset.csv or Radiomic_Features.csv.
-    dataset_mode: 'expanded' (2,647 patients) or 'baseline' (TCGA radiomics ~176 patients)
+    dataset_mode:
+      'radiomics' — only scans with real radiomic features (age + radiomics)
+      'age_only'  — every labelled patient, age as the only feature (reference baseline)
     """
     processed_dir = Path("data/processed")
-    combined_grade_path = processed_dir / "combined_grade_dataset.csv"
-    radiomic_path = processed_dir / "Radiomic_Features.csv"
+    df = pd.read_csv(processed_dir / "combined_grade_dataset.csv")
+    df = df[df["dataset_source"] != "BraTS_Extracted"].dropna(subset=["grade"]).copy()
+    df["age"] = pd.to_numeric(df["age"], errors="coerce")
+    df["age"] = df["age"].fillna(df["age"].median())
 
-    if dataset_mode == "baseline" and radiomic_path.exists():
-        df_merged = pd.read_csv(radiomic_path)
-    elif combined_grade_path.exists():
-        df_grade = pd.read_csv(combined_grade_path)
-        if radiomic_path.exists():
-            df_rad = pd.read_csv(radiomic_path)
-            drop_cols = ["grade", "et_voxels"]
-            rad_cols = [c for c in df_rad.columns if c not in drop_cols]
-            df_merged = pd.merge(df_grade, df_rad[rad_cols], on="patient_id", how="left")
-        else:
-            df_merged = df_grade.copy()
+    if dataset_mode == "radiomics":
+        df_rad = pd.read_csv(processed_dir / "Radiomic_Features.csv")
+        rad_cols = [c for c in df_rad.columns if c not in NON_FEATURE_COLS]
+        df = df.merge(df_rad[["patient_id"] + rad_cols], on="patient_id", how="inner")
+        df[rad_cols] = df[rad_cols].apply(pd.to_numeric, errors="coerce")
+        rad_cols = [c for c in rad_cols if df[c].notna().all() and df[c].nunique() > 1]
+        feature_cols = ["age"] + rad_cols
     else:
-        raise FileNotFoundError("No valid grade dataset found in data/processed/")
+        feature_cols = ["age"]
 
-    df_merged = df_merged.dropna(subset=["grade"]).copy()
-
-    # Preprocess age
-    if "age" in df_merged.columns:
-        df_merged["age"] = pd.to_numeric(df_merged["age"], errors="coerce")
-        df_merged["age"] = df_merged["age"].fillna(df_merged["age"].median())
-    elif "age_at_index" in df_merged.columns:
-        df_merged["age"] = pd.to_numeric(df_merged["age_at_index"], errors="coerce")
-        df_merged["age"] = df_merged["age"].fillna(df_merged["age"].median())
-    else:
-        df_merged["age"] = 55.0
-
-    feature_cols = ["age"]
-    exclude_cols = {"patient_id", "grade", "dataset_source", "sex", "vital_status", "event", "survival_days", "days_to_death", "days_to_last_followup", "primary_diagnosis", "tumor_grade"}
-    rad_cols_avail = [c for c in df_merged.columns if c not in exclude_cols]
-
-    if len(rad_cols_avail) > 100:
-        rad_cols_avail = rad_cols_avail[:100]
-
-    for col in rad_cols_avail:
-        if col not in feature_cols:
-            df_merged[col] = pd.to_numeric(df_merged[col], errors="coerce")
-            df_merged[col] = df_merged[col].fillna(df_merged[col].median())
-            feature_cols.append(col)
-
+    df = df.copy()
+    df["subject_id"] = df["patient_id"].map(_subject_id)
     logger.info(
-        "Prepared Stage 2 Grade dataset (%s): %d patients | GBM=%d | LGG=%d | Features=%d",
-        dataset_mode,
-        len(df_merged),
-        (df_merged["grade"] == "GBM").sum(),
-        (df_merged["grade"] == "LGG").sum(),
-        len(feature_cols),
+        "Grade dataset (%s): %d scans | %d patients | GBM=%d | LGG=%d | features=%d",
+        dataset_mode, len(df), df["subject_id"].nunique(),
+        (df["grade"] == "GBM").sum(), (df["grade"] == "LGG").sum(), len(feature_cols),
     )
-    return df_merged, feature_cols
+    return df.reset_index(drop=True), feature_cols
+
+
+def _fit_predict(X_tr, y_tr, X_val, model_type, use_scale_pos_weight, use_smote, random_state):
+    if use_smote and HAS_SMOTE:
+        X_tr, y_tr = SMOTE(random_state=random_state, k_neighbors=min(5, int(np.bincount(y_tr).min()) - 1)).fit_resample(X_tr, y_tr)
+    if model_type == "logistic_regression":
+        scaler = StandardScaler().fit(X_tr)
+        model = LogisticRegression(class_weight="balanced" if use_scale_pos_weight else None,
+                                   max_iter=2000, random_state=random_state)
+        model.fit(scaler.transform(X_tr), y_tr)
+        return model.predict_proba(scaler.transform(X_val))[:, 1]
+    model = _make_xgb(y_tr, use_scale_pos_weight, random_state)
+    model.fit(X_tr, y_tr)
+    return model.predict_proba(X_val)[:, 1]
+
+
+def _make_xgb(y, use_scale_pos_weight, random_state=42, n_estimators=200):
+    return XGBClassifier(
+        n_estimators=n_estimators, max_depth=3, learning_rate=0.05, subsample=0.8, colsample_bytree=0.5,
+        scale_pos_weight=float((y == 0).sum() / max(1, (y == 1).sum())) if use_scale_pos_weight else 1.0,
+        eval_metric="logloss", random_state=random_state, n_jobs=2,
+    )
+
+
+def _lgg_f1_threshold(y_true, p_gbm) -> float:
+    """Cut-off on P(GBM) that maximises LGG F1."""
+    precisions, recalls, thresholds = precision_recall_curve((y_true == 0).astype(int), 1.0 - p_gbm)
+    f1s = 2 * precisions * recalls / np.maximum(1e-6, precisions + recalls)
+    best = int(np.argmax(f1s[:-1])) if len(thresholds) else 0
+    return float(1.0 - thresholds[best]) if len(thresholds) else 0.5
 
 
 def run_grade_experiment(
@@ -117,202 +129,134 @@ def run_grade_experiment(
     n_folds: int = 5,
     random_state: int = 42,
 ) -> Dict[str, Any]:
-    """
-    Run 5-Fold Stratified CV with specified Part A configuration.
-    """
+    """Patient-grouped stratified K-fold CV for one configuration."""
     X = df[feature_cols].values.astype(np.float32)
-    # Explicit label mapping: 0 = LGG, 1 = GBM
-    y = (df["grade"].values == "GBM").astype(np.int32)
+    y = (df["grade"].values == "GBM").astype(np.int32)   # 0 = LGG, 1 = GBM
+    groups = df["subject_id"].values
+    cv = StratifiedGroupKFold(n_splits=n_folds, shuffle=True, random_state=random_state)
 
-    lgg_idx = 0
-    gbm_idx = 1
-    class_names = ["LGG", "GBM"]
-
-    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=random_state)
-
-    fold_aucs, fold_accs = [], []
-    all_val_true, all_val_pred, all_val_prob = [], [], []
+    fold_aucs, fold_accs, all_true, all_pred = [], [], [], []
     selected_features_log = []
 
-    for fold, (train_idx, val_idx) in enumerate(skf.split(X, y), start=1):
-        X_tr, X_val = X[train_idx], X[val_idx]
-        y_tr, y_val = y[train_idx], y[val_idx]
+    for fold, (tr, va) in enumerate(cv.split(X, y, groups), start=1):
+        assert not set(groups[tr]) & set(groups[va]), "patient leaked across folds"
+        X_tr, X_val, y_tr, y_val = X[tr], X[va], y[tr], y[va]
 
-        # 1. Feature Selection (on training fold only)
-        if use_feature_selection and len(feature_cols) > top_n_features:
-            scaler = StandardScaler()
-            X_tr_scaled = scaler.fit_transform(X_tr)
-            lasso = LassoCV(cv=3, random_state=random_state, max_iter=2000).fit(X_tr_scaled, y_tr)
-            importances = np.abs(lasso.coef_)
-            top_indices = np.argsort(importances)[::-1][:top_n_features]
-            
-            # Ensure age is kept
-            if 0 not in top_indices:
-                top_indices = np.append(top_indices[:top_n_features - 1], 0)
-                
-            X_tr = X_tr[:, top_indices]
-            X_val = X_val[:, top_indices]
-            selected_names = [feature_cols[i] for i in top_indices]
-            selected_features_log.append(f"Fold {fold} Top Features: {selected_names[:10]}...")
+        if use_feature_selection and X.shape[1] > top_n_features:
+            lasso = LassoCV(cv=3, random_state=random_state, max_iter=5000).fit(StandardScaler().fit_transform(X_tr), y_tr)
+            top = np.argsort(np.abs(lasso.coef_))[::-1][:top_n_features]
+            if 0 not in top:  # always keep age
+                top = np.append(top[:-1], 0)
+            X_tr, X_val = X_tr[:, top], X_val[:, top]
+            selected_features_log.append(f"Fold {fold} Top Features: {[feature_cols[i] for i in top[:10]]}...")
 
-        # 2. SMOTE Oversampling (on training fold only)
-        if use_smote and HAS_SMOTE:
-            smote = SMOTE(random_state=random_state)
-            X_tr, y_tr = smote.fit_resample(X_tr, y_tr)
+        p_val = _fit_predict(X_tr, y_tr, X_val, model_type, use_scale_pos_weight, use_smote, random_state)
 
-        # 3. Model Training
-        if model_type == "logistic_regression":
-            model = LogisticRegression(
-                class_weight="balanced" if use_scale_pos_weight else None,
-                max_iter=1000,
-                random_state=random_state,
-            )
-            scaler = StandardScaler()
-            X_tr_fit = scaler.fit_transform(X_tr)
-            X_val_fit = scaler.transform(X_val)
-            model.fit(X_tr_fit, y_tr)
-            y_prob_gbm = model.predict_proba(X_val_fit)[:, gbm_idx]
-        else: # XGBoost
-            scale_weight = float((y_tr == 0).sum() / max(1, (y_tr == 1).sum())) if use_scale_pos_weight else 1.0
-            model = XGBClassifier(
-                n_estimators=200,
-                max_depth=5,
-                learning_rate=0.05,
-                scale_pos_weight=scale_weight,
-                eval_metric="logloss",
-                random_state=random_state,
-                n_jobs=2,
-            )
-            model.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], verbose=False)
-            y_prob_gbm = model.predict_proba(X_val)[:, gbm_idx]
-
-        # 4. Threshold Tuning
         cutoff = 0.5
         if tune_threshold:
-            # Optimize threshold for LGG (class 0) F1-score on validation predictions
-            y_prob_lgg = 1.0 - y_prob_gbm
-            precisions, recalls, thresholds = precision_recall_curve((y_val == lgg_idx).astype(int), y_prob_lgg)
-            f1s = 2 * (precisions * recalls) / np.maximum(1e-6, (precisions + recalls))
-            best_idx = np.argmax(f1s)
-            if best_idx < len(thresholds):
-                cutoff_lgg = thresholds[best_idx]
-                cutoff = 1.0 - cutoff_lgg
+            # Pick the threshold from inner out-of-fold predictions on the TRAINING fold only.
+            inner = StratifiedGroupKFold(n_splits=3, shuffle=True, random_state=random_state)
+            p_inner = np.zeros(len(tr))
+            for itr, iva in inner.split(X_tr, y_tr, groups[tr]):
+                p_inner[iva] = _fit_predict(X_tr[itr], y_tr[itr], X_tr[iva], model_type,
+                                            use_scale_pos_weight, use_smote, random_state)
+            cutoff = _lgg_f1_threshold(y_tr, p_inner)
 
-        y_pred = (y_prob_gbm >= cutoff).astype(int)
-        auc = roc_auc_score(y_val, y_prob_gbm)
-        acc = accuracy_score(y_val, y_pred)
+        y_pred = (p_val >= cutoff).astype(int)
+        fold_aucs.append(roc_auc_score(y_val, p_val) if len(np.unique(y_val)) > 1 else np.nan)
+        fold_accs.append(accuracy_score(y_val, y_pred))
+        all_true.extend(y_val)
+        all_pred.extend(y_pred)
 
-        fold_aucs.append(auc)
-        fold_accs.append(acc)
-        all_val_true.extend(y_val)
-        all_val_pred.extend(y_pred)
-        all_val_prob.extend(y_prob_gbm)
-
-    report = classification_report(all_val_true, all_val_pred, target_names=["LGG", "GBM"], output_dict=True)
-    gbm_f1 = report["GBM"]["f1-score"]
-    lgg_f1 = report["LGG"]["f1-score"]
-
+    report = classification_report(all_true, all_pred, labels=[0, 1], target_names=["LGG", "GBM"],
+                                   output_dict=True, zero_division=0)
     return {
-        "mean_auc": float(np.mean(fold_aucs)),
-        "std_auc": float(np.std(fold_aucs)),
+        "mean_auc": float(np.nanmean(fold_aucs)),
+        "std_auc": float(np.nanstd(fold_aucs)),
         "mean_acc": float(np.mean(fold_accs)),
-        "gbm_f1": float(gbm_f1),
-        "lgg_f1": float(lgg_f1),
+        "gbm_f1": float(report["GBM"]["f1-score"]),
+        "lgg_f1": float(report["LGG"]["f1-score"]),
         "selected_features_log": selected_features_log,
     }
 
 
 def train_and_evaluate_all_stage2_configs(config_path: str = "config/Config.yaml") -> pd.DataFrame:
-    """
-    Execute complete Part A evaluation suite across 6 configurations.
-    """
     cfg = _load_config(config_path)
-    df, feature_cols = prepare_grade_training_data(dataset_mode="expanded")
+    df_age, age_cols = prepare_grade_training_data("age_only")
+    df, feature_cols = prepare_grade_training_data("radiomics")
+    fast_cols = ["age"] + [c for c in feature_cols if c.startswith(("original_shape_", "original_firstorder_"))]
+    deploy_cols = feature_cols[1:]  # full radiomics, no age (best in CV; also avoids an age shortcut)
 
-    # Write selected features log file
     reports_dir = Path("reports")
     reports_dir.mkdir(parents=True, exist_ok=True)
     log_path = reports_dir / "stage2_selected_features.log"
 
     configs = [
-        {"name": "1. Baseline XGBoost", "model_type": "xgboost", "scale": False, "smote": False, "feat_sel": False, "thresh": False},
-        {"name": "2. + scale_pos_weight", "model_type": "xgboost", "scale": True, "smote": False, "feat_sel": False, "thresh": False},
-        {"name": "3. + SMOTE (In-Fold)", "model_type": "xgboost", "scale": False, "smote": True, "feat_sel": False, "thresh": False},
-        {"name": "4. + Feature Selection (Top 35)", "model_type": "xgboost", "scale": False, "smote": False, "feat_sel": True, "thresh": False},
-        {"name": "5. + Threshold Tuning (LGG F1)", "model_type": "xgboost", "scale": True, "smote": True, "feat_sel": True, "thresh": True},
-        {"name": "6. Logistic Regression Baseline", "model_type": "logistic_regression", "scale": True, "smote": False, "feat_sel": True, "thresh": False},
+        {"name": "0. Age only (all labelled patients)", "data": (df_age, age_cols), "model_type": "xgboost"},
+        {"name": "1. Baseline XGBoost (age + radiomics)", "model_type": "xgboost"},
+        {"name": "2. + scale_pos_weight", "model_type": "xgboost", "scale": True},
+        {"name": "3. + SMOTE (in-fold)", "model_type": "xgboost", "smote": True},
+        {"name": "4. + LASSO feature selection (top 35, in-fold)", "model_type": "xgboost", "feat_sel": True},
+        {"name": "5. + threshold tuning (inner CV)", "model_type": "xgboost", "scale": True, "smote": True,
+         "feat_sel": True, "thresh": True},
+        {"name": "6. Logistic Regression (balanced, top 35)", "model_type": "logistic_regression", "scale": True,
+         "feat_sel": True},
+        {"name": "7. Age + original shape/first-order only (fast extractor)", "data": (df, fast_cols),
+         "model_type": "xgboost", "scale": True},
+        {"name": "8. Deployed model: radiomics only, no age", "data": (df, deploy_cols), "model_type": "xgboost",
+         "scale": True},
     ]
 
     results = []
     with open(log_path, "w") as f_log:
         f_log.write("=== Stage 2 Feature Selection Log ===\n\n")
-
         for c in configs:
+            d, cols = c.get("data", (df, feature_cols))
             res = run_grade_experiment(
-                df=df,
-                feature_cols=feature_cols,
-                model_type=c["model_type"],
-                use_scale_pos_weight=c["scale"],
-                use_smote=c["smote"],
-                use_feature_selection=c["feat_sel"],
-                top_n_features=35,
-                tune_threshold=c["thresh"],
+                df=d, feature_cols=cols, model_type=c["model_type"],
+                use_scale_pos_weight=c.get("scale", False), use_smote=c.get("smote", False),
+                use_feature_selection=c.get("feat_sel", False), tune_threshold=c.get("thresh", False),
             )
             results.append({
                 "Configuration": c["name"],
+                "Scans / Patients": f"{len(d)} / {d['subject_id'].nunique()}",
                 "Mean ROC-AUC": f"{res['mean_auc']:.4f} ± {res['std_auc']:.4f}",
                 "Mean Accuracy": f"{res['mean_acc']:.4f}",
                 "GBM F1-Score": f"{res['gbm_f1']:.4f}",
                 "LGG F1-Score": f"{res['lgg_f1']:.4f}",
+                "_auc": res["mean_auc"],
             })
-            if res["selected_features_log"]:
-                f_log.write(f"--- {c['name']} ---\n")
-                for entry in res["selected_features_log"]:
-                    f_log.write(f"{entry}\n")
-                f_log.write("\n")
+            for entry in res["selected_features_log"]:
+                f_log.write(f"{c['name']} | {entry}\n")
 
     summary_df = pd.DataFrame(results)
-
+    summary_df.drop(columns="_auc").to_csv(reports_dir / "stage2_grade_ablation.csv", index=False)
     print("\n" + "=" * 80)
-    print("      STAGE 2 (GRADE PREDICTION) PART A ABLATION EVALUATION SUMMARY")
+    print("      STAGE 2 (GRADE PREDICTION) ABLATION — PATIENT-GROUPED 5-FOLD CV")
     print("=" * 80)
-    print(summary_df.to_string(index=False))
-    print("=" * 80)
-    print(f"Feature selection log written to: {log_path}\n")
+    print(summary_df.drop(columns="_auc").to_string(index=False))
+    print("=" * 80 + "\n")
 
-    # Save final best model (Config 5 - Full Pipeline) to checkpoints
-    ckpt_dir = Path(cfg["paths"]["models"]["checkpoints_dir"])
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-
-    X = df[feature_cols[:35]].values.astype(np.float32)
-    le = LabelEncoder()
-    y = le.fit_transform(df["grade"].values)
-
-    best_xgb = XGBClassifier(
-        n_estimators=300,
-        max_depth=5,
-        learning_rate=0.05,
-        scale_pos_weight=float((y == 0).sum() / (y == 1).sum()),
-        eval_metric="logloss",
-        random_state=42,
-    )
-    best_xgb.fit(X, y)
-
+    # Save exactly configuration 8 (needs the full PyRadiomics extractor at inference: LoG + wavelet).
+    X = df[deploy_cols].values.astype(np.float32)
+    le = LabelEncoder().fit(df["grade"].values)        # classes_ = ['GBM', 'LGG']; predict_grade decodes via le
+    model = _make_xgb(le.transform(df["grade"].values), True)
+    model.fit(X, le.transform(df["grade"].values))
     checkpoint_data = {
-        "model": best_xgb,
+        "model": model,
         "label_encoder": le,
-        "feature_cols": feature_cols[:35],
-        "version": "v2.0-partA-optimized",
-        "dataset_name": "combined_grade_dataset",
+        "feature_cols": deploy_cols,
+        "version": "v3.0-grouped-cv",
+        "dataset_name": "BraTS-GLI scans with real radiomics",
         "dataset_size": len(df),
-        "cv_auc_mean": float(results[4]["Mean ROC-AUC"].split()[0]),
+        "n_patients": int(df["subject_id"].nunique()),
+        "cv_auc_mean": float(results[-1]["_auc"]),
         "trained_at": datetime.now().isoformat(),
     }
-
     with open(Path(cfg["paths"]["models"]["grade_model"]), "wb") as f:
         pickle.dump(checkpoint_data, f)
-
-    return summary_df
+    logger.info("Saved grade checkpoint (CV AUC %.4f)", checkpoint_data["cv_auc_mean"])
+    return summary_df.drop(columns="_auc")
 
 
 if __name__ == "__main__":

@@ -104,22 +104,22 @@ Grad-CAM path, and clinical QA reference.
 
 | Metric | Value |
 |:---|:---|
-| Model | XGBoost (n_estimators=300, depth=6, lr=0.05) |
-| Validation | Stratified 5-Fold Cross-Validation |
-| **ROC-AUC (mean ± std)** | **0.9166 ± 0.0528** |
-| Training cohort | TCGA-GBM (6,586 rows) + TCGA-LGG (8,004 rows) merged with BraTS radiomic features |
-| Patients (after merge) | ~176 patients with matched radiomic + clinical label data |
-| Feature selection | Top-35 XGBoost importance features from 1,070 radiomic candidates |
-| Evaluation | Honest: stratified split prevents data leakage across grade labels |
+| Model | XGBoost (200 trees, depth 3, lr 0.05, class-weighted), radiomics only |
+| Validation | Patient-grouped stratified 5-fold CV |
+| **ROC-AUC (mean ± std)** | **0.914 ± 0.089** (age-only baseline: 0.767) |
+| Training cohort | BraTS 2024 post-treatment scans with pathology grade labels |
+| Patients | 160 scans from 33 patients |
+| Features | All 1,069 PyRadiomics features (LASSO top-35 tested; it did not help) |
+| Evaluation | Folds grouped by patient, so repeat scans never cross train/test |
 
-**Live inference test:** 5/5 BraTS2024 patients correctly classified (all P(GBM) > 0.98 for known GBM cases).
+**Note:** an earlier "5/5 live test" used patients that were in the training set and is withdrawn.
 
 ### 3.2 Survival Risk Prediction (Stage 3)
 
 | Metric | Value |
 |:---|:---|
-| Model | Random Survival Forest (n_estimators=300, min_samples_leaf=10) |
-| Validation | Repeated 10-Fold CV (5 repeats) |
+| Model | Random Survival Forest (100 trees, depth 5, min_samples_leaf=35) |
+| Validation | 5-fold, 10-fold and repeated 5x5 CV |
 | **Concordance Index (C-Index)** | **0.7094 – 0.7150** |
 | Training cohort | Combined survival dataset: BraTS survival + TCGA + UPENN-GBM clinical data |
 | Input features | Age at diagnosis + grade_gbm binary flag |
@@ -202,9 +202,9 @@ reasoning, and AI explainability — can be built as a cohesive, offline-capable
 for academic clinical decision support.
 
 The system achieves:
-- **AUC 0.9166 ± 0.0528** on grade prediction (5-fold CV)
-- **C-Index 0.71** on survival risk prediction (repeated 10-fold CV)
-- **21/21 automated tests passing** end-to-end
+- **AUC 0.914 ± 0.089** on grade prediction (patient-grouped 5-fold CV, 33 patients)
+- **C-Index 0.71** on survival risk prediction (age + grade, repeated 5x5 CV)
+- **23/23 automated tests passing** end-to-end
 - **Zero external API dependencies** in inference or reporting
 
 Future work will focus on GPU deployment for real-time inference, expanding the
