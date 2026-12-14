@@ -36,7 +36,7 @@ class TestMCDropoutUncertainty:
         # (1, 4, 16, 16, 16) — small volume for speed
         image = torch.randn(1, 4, 16, 16, 16)
         mean_pred, entropy_map = mc_dropout_uncertainty(
-            model, image, config_path="config/config.yaml"
+            model, image, config_path="config/Config.yaml"
         )
         assert mean_pred.shape == (16, 16, 16), "Mean prediction shape mismatch"
         assert entropy_map.shape == (16, 16, 16), "Entropy map shape mismatch"
@@ -46,7 +46,7 @@ class TestMCDropoutUncertainty:
 
         model = self._make_dummy_model()
         image = torch.randn(1, 4, 8, 8, 8)
-        _, entropy_map = mc_dropout_uncertainty(model, image, config_path="config/config.yaml")
+        _, entropy_map = mc_dropout_uncertainty(model, image, config_path="config/Config.yaml")
         assert np.all(entropy_map >= 0), "Entropy should be non-negative"
 
     def test_mean_pred_valid_labels(self):
@@ -55,6 +55,6 @@ class TestMCDropoutUncertainty:
         n_classes = 4
         model = self._make_dummy_model(n_classes)
         image = torch.randn(1, 4, 8, 8, 8)
-        mean_pred, _ = mc_dropout_uncertainty(model, image, config_path="config/config.yaml")
+        mean_pred, _ = mc_dropout_uncertainty(model, image, config_path="config/Config.yaml")
         assert np.all(mean_pred >= 0) and np.all(mean_pred < n_classes)
 

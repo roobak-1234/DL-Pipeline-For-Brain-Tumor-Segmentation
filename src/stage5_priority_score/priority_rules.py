@@ -34,7 +34,7 @@ class PriorityResult:
     needs_review: bool = False         # True when segmentation uncertainty is above threshold
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -44,7 +44,7 @@ def compute_priority_score(
     risk_score: float,
     location: str,
     uncertainty: float,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> PriorityResult:
     """
     Compute a rule-based priority score.

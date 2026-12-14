@@ -74,7 +74,7 @@ class TestEndToEndPipeline:
         report_path = run_pipeline(
             scan_paths=MOCK_SCAN_PATHS,
             patient_id=PATIENT_ID,
-            config_path="config/config.yaml",
+            config_path="config/Config.yaml",
             output_dir=str(tmp_path),
             skip_explainability=True,     # skip SHAP for speed
         )
@@ -87,7 +87,7 @@ class TestEndToEndPipeline:
         report_path = run_pipeline(
             scan_paths=MOCK_SCAN_PATHS,
             patient_id=PATIENT_ID,
-            config_path="config/config.yaml",
+            config_path="config/Config.yaml",
             output_dir=str(tmp_path),
             skip_explainability=True,
         )
@@ -100,7 +100,7 @@ class TestEndToEndPipeline:
         report_path = run_pipeline(
             scan_paths=MOCK_SCAN_PATHS,
             patient_id=PATIENT_ID,
-            config_path="config/config.yaml",
+            config_path="config/Config.yaml",
             output_dir=str(tmp_path),
             skip_explainability=True,
         )

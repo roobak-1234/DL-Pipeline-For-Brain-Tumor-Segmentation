@@ -15,7 +15,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -43,7 +43,7 @@ def mask_to_mni_centroid(mask: np.ndarray, affine: np.ndarray) -> np.ndarray:
 
 def lookup_atlas_region(
     centroid_mm: np.ndarray,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> Tuple[str, List[str]]:
     """
     Look up the named brain region for a centroid using the Harvard-Oxford atlas.

@@ -41,7 +41,7 @@ def _is_numeric_val(v) -> bool:
         return False
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
@@ -52,7 +52,7 @@ def run_pipeline(
     scan_paths: Dict[str, str],
     patient_id: str,
     patient_age: float = 55.0,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     output_dir: str = "reports",
     skip_explainability: bool = False,
 ) -> Path:

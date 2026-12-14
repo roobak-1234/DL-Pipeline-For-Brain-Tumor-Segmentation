@@ -4,147 +4,126 @@ emoji: 🧠
 colorFrom: blue
 colorTo: indigo
 sdk: streamlit
-sdk_version: 1.35.0
+sdk_version: 1.61.0
 app_file: app/streamlit_app.py
 pinned: false
 ---
 
 # NeuroScan
 
-> **Final-Year Academic Project** — Deep learning + classical ML pipeline
-> for brain tumor MRI analysis: segmentation → grade prediction → risk prediction
-> → priority scoring → explainability → clinical report.
+An offline pipeline that turns a four-sequence brain MRI (T1, T1ce, T2, FLAIR) into a tumour
+segmentation, tumour grade, survival risk, a surgical priority score and an explained clinical report.
+
+*Final-year project, Dept. of AI & DS, Sri Krishna College of Engineering and Technology.
+Academic work only — not for clinical use.*
 
 ---
 
-## Project Structure
+## Pipeline
 
-```
-NeuroScan/
-├── .venv/                          ← virtual environment (gitignored)
-├── requirements.txt
-├── config/
-│   ├── config.yaml                 ← all paths, thresholds, hyperparameters
-│   └── pyradiomics_params.yaml
-├── data/
-│   ├── raw/                        ← MRI scans (gitignored, never committed)
-│   └── processed/                  ← extracted features CSV (gitignored)
-├── models/                         ← trained weights (gitignored)
-├── src/
-│   ├── stage1_segmentation/        ← MONAI/nnU-Net inference + MC Dropout
-│   ├── stage2_feature_extraction/  ← PyRadiomics wrapper
-│   ├── stage3_grade_prediction/    ← XGBoost grade classifier
-│   ├── stage4_risk_prediction/     ← Random Survival Forest
-│   ├── stage5_priority_score/      ← rule-based scoring + nilearn atlas
-│   ├── stage6_explainability/      ← Grad-CAM + SHAP
-│   ├── stage7_report/              ← Jinja2 report + TF-IDF QA
-│   └── pipeline.py                 ← end-to-end orchestrator
-├── app/
-│   └── streamlit_app.py            ← doctor-facing UI
-├── tests/                          ← pytest unit + integration tests
-├── notebooks/                      ← exploration & stage demos
-└── docs/
-```
+| Stage | Folder | What it does |
+|---|---|---|
+| 1 | `src/stage1_segmentation` | MONAI SegResNet (pretrained BraTS bundle), 128³ sliding window; MC Dropout entropy flags uncertain masks for manual review |
+| 2 | `src/stage2_feature_extraction` | PyRadiomics: 1,069 shape, intensity, LoG and wavelet features per tumour |
+| 3 | `src/stage3_grade_prediction` | XGBoost: GBM vs LGG with probability |
+| 4 | `src/stage4_risk_prediction` | Random Survival Forest: relative survival-risk score |
+| 5 | `src/stage5_priority_score` | Rules: grade 35 + risk 35 + location 30 (Harvard-Oxford atlas); GBM never below 50; Urgent ≥ 80, Moderate ≥ 50, else Routine |
+| 6 | `src/stage6_explainability` | Grad-CAM for the segmenter, SHAP for the grade and risk models |
+| 7 | `src/stage7_report` | Jinja2 Markdown report and offline TF-IDF Q&A |
+
+`src/pipeline.py` runs all stages; `app/streamlit_app.py` is the web interface.
+All settings (paths, weights, thresholds) are in `config/Config.yaml`.
+
+## Results
+
+| Task | Data | Result |
+|---|---|---|
+| Segmentation (Dice) | 38 BraTS 2024 post-treatment patients | WT 0.781 · TC 0.445 · ET 0.577 |
+| Grade (ROC-AUC) | 33 patients / 160 scans, patient-grouped 5-fold CV | 0.914 ± 0.089 (age-only baseline 0.767) |
+| Survival (C-index) | 1,899 patients | RSF 0.709 · gradient-boosted 0.715 |
+
+Figures are in [`docs/figures/`](docs/figures); per-case numbers are in `reports/*.csv`.
+Full write-up: [`docs/Project_Report_Draft.md`](docs/Project_Report_Draft.md).
 
 ---
 
-## Quick Start
+## Setup
 
-### 1. Environment Setup
+Needs **Python 3.10** and about 3 GB of disk space. Trained models are included in the repo,
+so no training or dataset download is needed to run the app.
 
-```powershell
-# From project root (neuropriority/)
+```bash
+git clone https://github.com/roobak-1234/DL-Pipeline-For-Brain-Tumor-Segmentation.git
+cd DL-Pipeline-For-Brain-Tumor-Segmentation
 python -m venv .venv
-# If ExecutionPolicy blocks this, run first:
-# Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.venv\Scripts\Activate.ps1
+```
+
+Activate it — Windows: `.venv\Scripts\activate` · Linux/macOS: `source .venv/bin/activate`. Then:
+
+```bash
 python -m pip install --upgrade pip
+pip install numpy==2.2.6
+pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt --no-build-isolation
 ```
 
-### 2. Install Dependencies
+- The CPU build of PyTorch is much smaller; leave out `--index-url` if you have an NVIDIA GPU.
+- **Windows:** `pyradiomics` compiles a C extension, so install
+  [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+  ("Desktop development with C++") first if the install fails at pyradiomics.
+- The first run downloads the Harvard-Oxford atlas (a few MB) through nilearn, so it needs internet once.
 
-```powershell
-pip install -r requirements.txt
+## Run
+
+Always run commands from the repository root.
+
+```bash
+streamlit run app/streamlit_app.py      # web app: upload the four NIfTI scans
+pytest -q                               # 23 tests
 ```
 
-> **Note:** `torch` is installed as CPU-only. For GPU training on Colab, replace the
-> torch line in requirements.txt with the CUDA build from https://pytorch.org.
-
-### 3. Configure Paths
-
-Edit `config/config.yaml` to set your data paths. Never hard-code paths in source files.
-
-### 4. Run the Pipeline
+From Python:
 
 ```python
 from src.pipeline import run_pipeline
 
 report = run_pipeline(
-    scan_paths={
-        "t1":    "data/raw/brats2024/BraTS001/t1.nii.gz",
-        "t1ce":  "data/raw/brats2024/BraTS001/t1ce.nii.gz",
-        "t2":    "data/raw/brats2024/BraTS001/t2.nii.gz",
-        "flair": "data/raw/brats2024/BraTS001/flair.nii.gz",
-    },
-    patient_id="BraTS001",
+    scan_paths={"t1": "t1.nii.gz", "t1ce": "t1ce.nii.gz", "t2": "t2.nii.gz", "flair": "flair.nii.gz"},
+    patient_id="P001",
+    patient_age=55,
 )
-print(f"Report saved: {report}")
+print(report)   # path of the generated Markdown report in reports/
 ```
 
-### 5. Launch the Streamlit Demo
+On a CPU one patient takes a few minutes, mostly for MC Dropout; lower
+`segmentation.mc_dropout_passes` in `config/Config.yaml` to make it faster.
 
-```powershell
-streamlit run app/streamlit_app.py
+---
+
+## Retraining (optional)
+
+Only needed to rebuild the models in `models/checkpoints/`. Download the datasets into `data/raw/`
+(not committed) and run the training scripts in `src/stage3_grade_prediction/` and `src/stage4_risk_prediction/`.
+
+| Dataset | Used for | Source |
+|---|---|---|
+| BraTS 2024 GLI | Segmentation evaluation, radiomics | [Synapse](https://www.synapse.org/) |
+| TCGA-GBM / TCGA-LGG | Grade labels | [TCIA](https://www.cancerimagingarchive.net/) |
+| BraTS survival, UPenn-GBM | Survival model | [Synapse](https://www.synapse.org/), [TCIA](https://www.cancerimagingarchive.net/) |
+
+## Repository layout
+
+```
+app/            Streamlit app
+config/         Config.yaml, PyRadiomics_Params.yaml
+docs/           project report draft, results notes, figures/
+models/         pretrained/ (MONAI SegResNet bundle), checkpoints/ (Grade_XGB.pkl, Risk_RSF.pkl)
+reports/        evaluation CSVs, sample reports
+segmented_masks/  example output masks
+src/            pipeline stages 1–7 and pipeline.py
+tests/          pytest suite
 ```
 
-### 6. Run Tests
+## Team
 
-```powershell
-pytest tests/ -v
-```
-
----
-
-## Build Order (Stage-by-Stage)
-
-| Stage | Module | What it does |
-|-------|--------|-------------|
-| 1 | `stage1_segmentation` | MONAI BraTS model → tumor mask + MC Dropout uncertainty |
-| 2 | `stage2_feature_extraction` | PyRadiomics → radiomic feature vector |
-| 3 | `stage3_grade_prediction` | XGBoost → LGG / GBM grade + probability |
-| 4 | `stage4_risk_prediction` | Random Survival Forest → risk score + 1-yr survival |
-| 5 | `stage5_priority_score` | Rule-based scoring + nilearn atlas → Urgent/Moderate/Routine |
-| 6 | `stage6_explainability` | Grad-CAM (CNN) + SHAP (XGBoost) |
-| 7 | `stage7_report` | Jinja2 Markdown report + TF-IDF QA (no API calls) |
-
----
-
-## Datasets Required
-
-| Dataset | Purpose | Source |
-|---------|---------|--------|
-| BraTS 2024 | Segmentation training/inference | [Synapse](https://www.synapse.org/) |
-| TCGA-GBM | Grade model (GBM labels) | [TCIA](https://www.cancerimagingarchive.net/) |
-| TCGA-LGG | Grade model (LGG labels) | [TCIA](https://www.cancerimagingarchive.net/) |
-| BraTS Survival | Risk model (OS in days) | [Synapse](https://www.synapse.org/) |
-
-> **[WARNING]** Never commit raw MRI data or patient records to version control.
-
----
-
-## Important Constraints
-
-- **No external API calls** in Stage 7 (report/QA). Fully template + rule-based.
-- **No hard-coded paths** — all paths read from `config/config.yaml`.
-- **No global pip installs** — always activate `.venv` first.
-- **Honest evaluation** — k-fold CV results are reported as mean ± std, never cherry-picked.
-
----
-
-## Python Version
-
-Python 3.10.x (3.10 or 3.11 are both supported by MONAI and nnU-Net v2).
-
----
-
-*Academic project — not for clinical use.*
+Roobak Kumar M · Mohish R · Sibin B · Tharun Vijai S A — supervised by Mr Nikhil S.

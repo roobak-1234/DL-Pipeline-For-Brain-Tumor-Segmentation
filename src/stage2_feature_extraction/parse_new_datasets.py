@@ -39,7 +39,7 @@ PROCESSED_DIR = Path("data/processed")
 
 def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not os.path.exists(config_path):
-        config_path = "config/config.yaml"
+        config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 

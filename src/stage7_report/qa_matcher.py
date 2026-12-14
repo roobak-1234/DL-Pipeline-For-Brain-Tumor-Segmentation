@@ -14,7 +14,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
@@ -92,7 +92,7 @@ QA_PAIRS: List[Tuple[str, str]] = [
 ]
 
 
-def build_tfidf_index(config_path: str = "config/config.yaml"):
+def build_tfidf_index(config_path: str = "config/Config.yaml"):
     """Build and return a fitted TfidfVectorizer + transformed matrix."""
     from sklearn.feature_extraction.text import TfidfVectorizer
 
@@ -111,7 +111,7 @@ def build_tfidf_index(config_path: str = "config/config.yaml"):
 
 def answer_question(
     query: str,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> str:
     """
     Match a free-text doctor question to the closest pre-written answer.

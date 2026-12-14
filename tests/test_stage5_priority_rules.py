@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
 from src.stage5_priority_score.priority_rules import compute_priority_score, PriorityResult
 
-CONFIG = "config/config.yaml"
+CONFIG = "config/Config.yaml"
 
 
 class TestUrgentTier:

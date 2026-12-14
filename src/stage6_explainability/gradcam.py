@@ -35,7 +35,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
@@ -195,7 +195,7 @@ def generate_gradcam(
     image: torch.Tensor,
     patient_id: str = "patient",
     target_class: int = 2,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     slice_idx: Optional[int] = None,
 ) -> Optional[str]:
     """

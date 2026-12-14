@@ -19,7 +19,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -38,7 +38,7 @@ def _safe_float(v) -> float:
 
 def explain_grade_prediction(
     features: dict | pd.Series,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     top_n: int = 10,
 ) -> Dict[str, float]:
     """
@@ -114,7 +114,7 @@ def explain_grade_prediction(
 
 def explain_risk_prediction(
     features: dict | pd.Series,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     top_n: int = 10,
 ) -> Dict[str, float]:
     """

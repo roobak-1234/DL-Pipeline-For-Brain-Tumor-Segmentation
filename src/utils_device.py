@@ -13,7 +13,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     try:
         with open(config_path, "r") as f:
             return yaml.safe_load(f)
@@ -21,7 +21,7 @@ def _load_config(config_path: str = "config/config.yaml") -> dict:
         return {}
 
 
-def get_device(config_path: str = "config/config.yaml") -> torch.device:
+def get_device(config_path: str = "config/Config.yaml") -> torch.device:
     """
     Get the execution device for PyTorch operations.
 

@@ -40,7 +40,7 @@ def brats2024_scan_paths(patient_dir: str | Path) -> dict[str, str]:
     return mapping
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
@@ -64,7 +64,7 @@ def _resolve_modality_path(scan_paths: dict[str, str], mod_key: str) -> str:
 def run_inference(
     model: torch.nn.Module,
     scan_paths: dict[str, str],
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> Tuple[np.ndarray, dict]:
     """
     Run high-precision 3D segmentation inference on multi-modal BraTS scan.

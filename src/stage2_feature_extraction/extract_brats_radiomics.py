@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 logging.getLogger("radiomics").setLevel(logging.WARNING)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -108,7 +108,7 @@ def extract_patient(
             tmp_mask_path.unlink()
 
 
-def run_batch(config_path: str = "config/config.yaml") -> pd.DataFrame:
+def run_batch(config_path: str = "config/Config.yaml") -> pd.DataFrame:
     cfg = _load_config(config_path)
     brats_dir = Path(cfg["paths"]["raw_data"]["brats2024"])
     params_path = "config/PyRadiomics_Params.yaml"

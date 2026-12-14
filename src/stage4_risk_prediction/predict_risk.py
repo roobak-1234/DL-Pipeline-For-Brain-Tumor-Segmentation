@@ -21,14 +21,14 @@ logger = logging.getLogger(__name__)
 _RISK_MODEL_CACHE: Dict[str, Any] = {}
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
 
-def _load_risk_checkpoint(config_path: str = "config/config.yaml", force_reload: bool = False) -> dict:
+def _load_risk_checkpoint(config_path: str = "config/Config.yaml", force_reload: bool = False) -> dict:
     """Load risk checkpoint with in-memory caching."""
     global _RISK_MODEL_CACHE
     cfg = _load_config(config_path)
@@ -51,7 +51,7 @@ def _load_risk_checkpoint(config_path: str = "config/config.yaml", force_reload:
 def predict_risk(
     age: float,
     grade: str,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> Tuple[float, float]:
     """
     Predict risk score and 1-year survival probability using cached model.

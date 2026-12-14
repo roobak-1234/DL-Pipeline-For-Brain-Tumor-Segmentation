@@ -21,14 +21,14 @@ logger = logging.getLogger(__name__)
 _MODEL_CACHE: Dict[str, torch.nn.Module] = {}
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
 
-def load_monai_bundle(config_path: str = "config/config.yaml", force_reload: bool = False) -> torch.nn.Module:
+def load_monai_bundle(config_path: str = "config/Config.yaml", force_reload: bool = False) -> torch.nn.Module:
     """
     Download (if needed) and load the MONAI BraTS segmentation bundle.
     Uses in-memory caching to avoid repeated disk reads.
@@ -86,7 +86,7 @@ def load_monai_bundle(config_path: str = "config/config.yaml", force_reload: boo
 
 def load_nnunet_checkpoint(
     checkpoint_path: str,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     force_reload: bool = False,
 ) -> torch.nn.Module:
     """

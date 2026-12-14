@@ -17,7 +17,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     if not Path(config_path).exists():
         config_path = "config/Config.yaml"
     with open(config_path, "r") as f:
@@ -37,7 +37,7 @@ def generate_report(
     seg_meta: Optional[Dict] = None,
     gradcam_path: Optional[str] = None,
     patient_age: float = 55.0,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     output_dir: str = "reports",
 ) -> Path:
     """

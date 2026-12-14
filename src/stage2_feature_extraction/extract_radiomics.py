@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 logging.getLogger("radiomics").setLevel(logging.WARNING)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -34,7 +34,7 @@ def extract_features(
     image_path: str,
     mask_path: str,
     patient_id: str,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
     append: bool = True,
     save_csv: bool = True,
 ) -> Dict[str, float]:
@@ -108,7 +108,7 @@ def extract_features_lightweight(
     image_path: str,
     mask_path: str,
     patient_id: str,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> dict:
     """
     Low-memory feature extraction: only first-order + shape features.
@@ -160,7 +160,7 @@ def extract_features_lightweight(
 
 def batch_extract(
     scan_manifest: pd.DataFrame,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> pd.DataFrame:
     """
     Run extract_features over a manifest DataFrame.

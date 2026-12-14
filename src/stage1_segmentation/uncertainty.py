@@ -20,7 +20,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
-def _load_config(config_path: str = "config/config.yaml") -> dict:
+def _load_config(config_path: str = "config/Config.yaml") -> dict:
     with open(config_path, "r") as f:
         return yaml.safe_load(f)
 
@@ -35,7 +35,7 @@ def _enable_dropout(model: torch.nn.Module) -> None:
 def mc_dropout_uncertainty(
     model: torch.nn.Module,
     image: torch.Tensor,
-    config_path: str = "config/config.yaml",
+    config_path: str = "config/Config.yaml",
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Run T forward passes with dropout active and compute uncertainty.

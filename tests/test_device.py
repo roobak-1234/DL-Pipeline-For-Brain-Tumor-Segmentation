@@ -19,7 +19,7 @@ class TestDeviceSelection:
     def test_default_cpu_when_no_gpu(self):
         """Should return CPU device when torch.cuda.is_available() is False."""
         with patch("torch.cuda.is_available", return_value=False):
-            device = get_device("config/config.yaml")
+            device = get_device("config/Config.yaml")
             assert device.type == "cpu"
 
     def test_gpu_selected_when_available(self):
@@ -28,12 +28,12 @@ class TestDeviceSelection:
             patch("torch.cuda.is_available", return_value=True),
             patch("torch.cuda.get_device_name", return_value="NVIDIA RTX Mock"),
         ):
-            device = get_device("config/config.yaml")
+            device = get_device("config/Config.yaml")
             assert device.type == "cuda"
 
     def test_forced_cuda_fallback_if_cuda_unavailable(self):
         """If cuda is explicitly requested in config but unavailable, fall back to cpu safely."""
         with patch("torch.cuda.is_available", return_value=False):
             with patch("src.utils_device._load_config", return_value={"segmentation": {"device": "cuda"}}):
-                device = get_device("config/config.yaml")
+                device = get_device("config/Config.yaml")
                 assert device.type == "cpu"
