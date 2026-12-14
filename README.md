@@ -64,13 +64,16 @@ Activate it — Windows: `.venv\Scripts\activate` · Linux/macOS: `source .venv/
 python -m pip install --upgrade pip
 pip install numpy==2.2.6
 pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements.txt --no-build-isolation
+pip install pyradiomics==3.0.1 --no-build-isolation
+pip install -r requirements.txt
 ```
 
 - The CPU build of PyTorch is much smaller; leave out `--index-url` if you have an NVIDIA GPU.
 - **Windows:** `pyradiomics` compiles a C extension, so install
   [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
   ("Desktop development with C++") first if the install fails at pyradiomics.
+- **Windows:** clone into a short path such as `C:\NeuroScan`. PyTorch has very long file names, and
+  a deep folder hits Windows' 260-character path limit (`WinError 206`).
 - The first run downloads the Harvard-Oxford atlas (a few MB) through nilearn, so it needs internet once.
 
 ## Run
